@@ -359,14 +359,51 @@ class Game(seed: Long = System.nanoTime()) {
     /** 商店实价收口（市侩 ×1.25，其余原价）——buyFromShop 的扣款/门槛与商店弹窗
      *  展示价共用；存档里的 shopWeaponPrice/shopArmorPrice 恒存原价、读档不漂移。
      *  只管商店房货架：铁匠锻造/洗点/进化与连战轮间商店不走此处、不受契约影响。 */
-    fun shopPrice(base: Int): Int =
-        if (contractId == CT_MARKET) (base * CONTRACT_SHOP_MUL).roundToInt() else base
+    fun shopPrice(base: Int): Int {
+        // v4.67：涨价因子 x1.15 与市侩契约 x1.25 并列叠乘；都无时原价逐值不变
+        val mul = (if (contractId == CT_MARKET) CONTRACT_SHOP_MUL else 1f) *
+            (if (hasFactor(FC_PRICEY)) 1.15f else 1f)
+        return if (mul == 1f) base else (base * mul).roundToInt()
+    }
 
     /** 契约展示行（暂停菜单/结算页共用）：无契约返回空串。 */
     fun contractSummary(): String =
         if (contractId in CONTRACT_NAMES.indices)
             "📜 ${CONTRACT_NAMES[contractId]}：${CONTRACT_COST[contractId]} ⇄ ${CONTRACT_GAIN[contractId]}"
         else ""
+
+    /** v4.67：本局因子掩码（整局量，入存档尾段 parts[47]；0 = 无因子）。
+     *  newRun 漏斗落定（仅主线/无尽/远征，每日/每周/连战强制 0），第一层
+     *  生成前已生效——负面/奖励全走现行漏斗 factor*Mul 收口，无因子逐值不变。
+     *  种子码不含因子：种子局重开同图、因子临场重选（同契约口径）。 */
+    var factorMask: Int = 0
+        private set
+    fun hasFactor(id: Int): Boolean = factorMask and (1 shl id) != 0
+    fun factorRewardMul(): Float = factorRewardMulOf(factorMask)
+    /** 因子·承伤乘区（裂甲 1.10）——挂 damagePlayer 护甲抵扣后段。 */
+    fun factorTakenMul(): Float = if (hasFactor(FC_CRACKED)) 1.10f else 1f
+    /** 因子·玩家移速乘区（重靴 0.92）——挂 playerSpeed。 */
+    fun factorSpeedMul(): Float = if (hasFactor(FC_HEAVY)) 0.92f else 1f
+    /** 因子·回复乘区（贫瘠 0.85）——挂 potionHeal/泉水/裂隙回复。 */
+    fun factorHealMul(): Float = if (hasFactor(FC_BARREN)) 0.85f else 1f
+    /** 因子·精英率乘区（喧闹 1.15）——挂 eliteP，只改阈值不耗生成流。 */
+    fun factorEliteMul(): Float = if (hasFactor(FC_NOISY)) 1.15f else 1f
+    /** 因子·怪生命放大（厚皮 1.10）——makeMonster 链尾（契约层之后、诅咒层
+     *  之前），生成/读档复现共用同一中间值；无因子恒等。 */
+    fun factorScaledHp(v: Int): Int =
+        if (hasFactor(FC_THICK)) (v * 1.10f).roundToInt().coerceAtLeast(1) else v
+    /** 因子·怪移速乘区（疾群 1.08）——挂 updateMonsters speedMul 链。 */
+    fun factorMonSpeedMul(): Float = if (hasFactor(FC_SWIFT)) 1.08f else 1f
+    /** 因子·武器伤害乘区（钝锋 0.92）——挂 weaponHitDamage 独立乘区。 */
+    fun factorDmgMul(): Float = if (hasFactor(FC_DULL)) 0.92f else 1f
+    /** 因子·技能冷却乘区（迟滞 1.15）——挂 startSkillCd 收口。 */
+    fun factorSkillCdMul(): Float = if (hasFactor(FC_LAG)) 1.15f else 1f
+    /** 因子展示行（暂停/结算共用）：无因子返回空串。 */
+    fun factorSummary(): String =
+        if (factorMask == 0) ""
+        else "🧬 因子：" + FACTOR_NAMES.indices
+            .filter { hasFactor(it) }.joinToString("·") { FACTOR_NAMES[it] } +
+            " · 奖励 x" + String.format(java.util.Locale.US, "%.2f", factorRewardMul())
 
     /** v3.22：本局种子码——由本局种子 + 生效后的模式/难度/角色/周目现算（取 newRun
      *  强制口径落定后的字段，编码值即重开参数），任何局都有码可分享。 */
@@ -647,6 +684,49 @@ class Game(seed: Long = System.nanoTime()) {
             idx.shuffle(rng)
             return idx.take(3)
         }
+
+        // ---- v4.67：因子系统（元气骑士借鉴批）——开局自选 0~3 个因子叠加，
+        // 每因子一条负面（单项 ≤15%）+ 奖励点；统一奖励倍率 = 1 + 点数和/100，
+        // 挂金币/XP/残响（含远征带回）三漏斗。评审团清单轮定案：点数按真实
+        // 威胁重赋值（承伤/移速类真威胁点数高，精英率/怪血/钝锋等可规避项
+        // 点数低），防「安逸三选白送高倍率」；最高 12+11+11=+34%。
+        // 与契约并存叠乘（面板/结算分列披露）；每日/每周/连战禁用；
+        // 种子局临场自选不入种子码（同契约口径）；入存档 parts[47] 掩码。
+        const val FC_CRACKED = 0   // 裂甲：承伤 +10%
+        const val FC_HEAVY = 1     // 重靴：玩家移速 -8%
+        const val FC_BARREN = 2    // 贫瘠：回复 -15%
+        const val FC_NOISY = 3     // 喧闹：精英率 x1.15
+        const val FC_THICK = 4     // 厚皮：怪生命 +10%
+        const val FC_SWIFT = 5     // 疾群：怪移速 +8%
+        const val FC_DULL = 6      // 钝锋：武器伤害 -8%
+        const val FC_LAG = 7       // 迟滞：技能冷却 +15%
+        const val FC_PRICEY = 8    // 涨价：商店价 +15%
+        val FACTOR_NAMES = arrayOf("裂甲", "重靴", "贫瘠", "喧闹", "厚皮",
+            "疾群", "钝锋", "迟滞", "涨价")
+        val FACTOR_COST = arrayOf(
+            "怪物造成的伤害 +10%（护甲抵扣后结算）",
+            "你的移动速度 -8%",
+            "药水与泉水的回复 -15%",
+            "普通房精英出现率 x1.15",
+            "全程怪物生命 +10%",
+            "全程怪物移速 +8%",
+            "武器伤害 -8%（技能/持续伤害不受影响）",
+            "技能冷却 +15%",
+            "商店价格 +15%")
+        /** 每因子奖励点（百分点）：倍率 = 1 + 所选点数和/100。 */
+        val FACTOR_POINTS = intArrayOf(12, 11, 9, 7, 7, 11, 7, 8, 5)
+        const val FACTOR_MAX_PICK = 3
+        const val FACTOR_MASK_ALL = 0x1FF
+        /** 掩码合法性（纯函数）：只许低 9 位且选数 ≤3。 */
+        fun factorMaskValid(mask: Int): Boolean =
+            mask >= 0 && mask and FACTOR_MASK_ALL.inv() == 0 &&
+                Integer.bitCount(mask) <= FACTOR_MAX_PICK
+        /** 奖励点数和（纯函数，非法掩码按 0 计——结算展示同源）。 */
+        fun factorPointsOf(mask: Int): Int =
+            if (!factorMaskValid(mask)) 0
+            else FACTOR_POINTS.indices.sumOf { if (mask and (1 shl it) != 0) FACTOR_POINTS[it] else 0 }
+        /** 统一奖励倍率（纯函数）：无因子恒 1.0 逐值不变。 */
+        fun factorRewardMulOf(mask: Int): Float = 1f + factorPointsOf(mask) / 100f
 
         // ---- v2.2：打击停顿（hit stop）参数（秒，模拟层时间缩放为 0 的时长）----
         const val HIT_STOP_CRIT = 0.05f    // 暴击命中
@@ -2138,7 +2218,8 @@ class Game(seed: Long = System.nanoTime()) {
          *  v3.2：噩梦难度在总公式后乘 ×1.5（+50%）——diff 由 MainActivity 结算点传入
          *  game.difficulty（每日强制普通、天然不吃加成），无尽/主线同口径。 */
         fun shardsForRun(floor: Int, kills: Int, victory: Boolean, diff: Int = DIFF_NORMAL, ng: Int = 0,
-                         contract: Int = CONTRACT_NONE, weeklyRule: Int = -1): Int {
+                         contract: Int = CONTRACT_NONE, weeklyRule: Int = -1,
+                         factorMask: Int = 0): Int {
             val base = floor * 2 + kills / 5 + if (victory) META_VICTORY_BONUS else 0
             // v3.3：NG 乘区与难度乘区并列相乘（ng 由 MainActivity 结算点传入 game.ngLevel；
             // 非主线局 ngLevel 恒 0、天然不吃，无尽同口径）
@@ -2146,8 +2227,9 @@ class Game(seed: Long = System.nanoTime()) {
             // 契约 ×1.5，其余契约与无契约恒 1.0、逐值不变，见 contractShardsMul）
             // v4.9：每周脆皮英雄乘区再并列（weeklyRule 由结算点传入 game.weeklyRuleId()；
             // 只有脆皮周 ×1.5，其余周与非每周局恒 1.0、逐值不变，见 weeklyShardsMul）
+            // v4.67：因子奖励倍率再并列（无因子恒 1.0 逐值不变）
             return (base * diffShardsMul(diff) * ngShardsMul(ng) * contractShardsMul(contract) *
-                weeklyShardsMul(weeklyRule)).roundToInt()
+                weeklyShardsMul(weeklyRule) * factorRewardMulOf(factorMask)).roundToInt()
         }
         /** v3.3：残响的 NG 乘区——每级 +25%（ng=0 时 ×1.0，旧口径逐值不变）。 */
         fun ngShardsMul(ng: Int): Float = 1f + NG_SHARDS_PER_LV * ng
@@ -2183,11 +2265,15 @@ class Game(seed: Long = System.nanoTime()) {
         }
         /** 存入撤离的带回量（纯函数）：未存 × 倍率，再并列契约残响乘区（血税 ×1.5，
          *  与 shardsForRun 同口径——远征结算即本局的残响结算）。 */
-        fun expeditionWithdrawOf(unbanked: Int, tier: Int, contract: Int = CONTRACT_NONE): Int =
-            (unbanked * expeditionMultOf(tier) * contractShardsMul(contract)).roundToInt()
+        fun expeditionWithdrawOf(unbanked: Int, tier: Int, contract: Int = CONTRACT_NONE,
+                                 factorMask: Int = 0): Int =
+            (unbanked * expeditionMultOf(tier) * contractShardsMul(contract) *
+                factorRewardMulOf(factorMask)).roundToInt()
         /** 战死带回量（纯函数）：未存 × 30% 向下取整，再并列契约残响乘区（同上）。 */
-        fun expeditionDeathOf(unbanked: Int, contract: Int = CONTRACT_NONE): Int =
-            (unbanked * EXP_DEATH_KEEP * contractShardsMul(contract)).toInt()
+        fun expeditionDeathOf(unbanked: Int, contract: Int = CONTRACT_NONE,
+                              factorMask: Int = 0): Int =
+            (unbanked * EXP_DEATH_KEEP * contractShardsMul(contract) *
+                factorRewardMulOf(factorMask)).toInt()
 
         // ---- v3.4：战绩统计（纯函数层；计数存 prefs 的 stats_* 键归 MainActivity，不进游戏存档） ----
         /** 战绩数字格式：千分位（如 12,345）。 */
@@ -2940,7 +3026,7 @@ class Game(seed: Long = System.nanoTime()) {
     /** v4.66：切入一击剩余窗口秒（瞬时量不入档，读档/新局清零；>0 时首个攻击动作吃 +12%）。 */
     var swapStrikeT = 0f
     var swapStrikeCdT = 0f   // v4.66：切入一击内冷却剩余（瞬时量不入档）
-    /** v4.66：本局挡弹击落总数（瞬时统计不入档，供结算/自测口径）。 */
+    /** v4.66：本局挡弹击落总数（瞬时统计不入档；v4.67 diff审查核实：不进残响/成就公式，只作统计，读档归零无奖励损失）。 */
     var parryCountRun = 0
     /** v4.3：快切钮显隐判定（无副武器不画不命中，ControlsView 与自测共用）。 */
     fun swapButtonVisible(): Boolean = subWeapon != null
@@ -3017,8 +3103,8 @@ class Game(seed: Long = System.nanoTime()) {
             floor % EXP_CHOICE_EVERY == 0 && floor > expLastChoiceFloor
     /** 本局远征结算带回量（recordRunEnd 唯一发放口径）：撤离走倍率公式、战死走三成公式。 */
     fun expeditionPayout(): Int =
-        if (expWithdrawn) expeditionWithdrawOf(expShards, expTier, contractId)
-        else expeditionDeathOf(expShards, contractId)
+        if (expWithdrawn) expeditionWithdrawOf(expShards, expTier, contractId, factorMask)
+        else expeditionDeathOf(expShards, contractId, factorMask)
     /** 存入撤离（抉择落定）：整局以 VICTORY 收场（回主线结局页由 MainActivity 按模式门控、
      *  不会误播）；结算仍走 recordRunEnd 的 run_id 防重，重复调用/重复进结算不双发。 */
     fun withdrawExpedition(): Boolean {
@@ -3308,7 +3394,7 @@ class Game(seed: Long = System.nanoTime()) {
     // v4.8：法师专属·奥术回路并入技能 CD 收口（−12%/层，与疾风羁绊乘区并列连乘；
     // 只有法师能持有该天赋，其余角色 talentCount 恒 0、数值不变）
     private fun startSkillCd() {
-        skillCdT = skillCdMax * bondSkillCdMul() * contractSkillCdMul() *
+        skillCdT = skillCdMax * bondSkillCdMul() * contractSkillCdMul() * factorSkillCdMul() *   // v4.67 迟滞
             (1f - MAGE_CIRCUIT_CD * talentCount(T_MAGE_CIRCUIT))
     }
 
@@ -3506,7 +3592,7 @@ class Game(seed: Long = System.nanoTime()) {
      *  v3.26：苦行契约再乘回复乘区 ×0.75（独立乘区；无契约恒 1.0 逐值不变）。 */
     private fun potionHeal(frac: Float): Int =
         // v4.53：难度回复乘区（非简单 ×0.875，普通药水 40%→35%；简单逐值不变）
-        max(1, (maxHp * frac * DifficultyLogic.potionHealMul(difficulty) * (1f + 0.2f * talentCount(T_POTION)) * setPotionMul() * alchEffectMul() * contractHealMul()).roundToInt())
+        max(1, (maxHp * frac * DifficultyLogic.potionHealMul(difficulty) * (1f + 0.2f * talentCount(T_POTION)) * setPotionMul() * alchEffectMul() * contractHealMul() * factorHealMul()).roundToInt())   // v4.67 贫瘠
 
     /** 普通药水库存上限现算（v3.23 收口：此前 9 瓶硬编码散落 8 处；炼金术士 +ALCH_CAP_BONUS）。
      *  v3.26：紧箍契约 −CONTRACT_CAP_CUT（下限 1；无契约逐值不变）。 */
@@ -3672,7 +3758,7 @@ class Game(seed: Long = System.nanoTime()) {
             (if (rageT > 0f) RAGE_SPEED_MUL else 1f) *   // v3.15：狂暴药剂移速（独立乘区）
             bondSpeedMul() *   // v3.13：疾风羁绊（移速 +6%，独立乘区）
             (if (impBlessing == BLESS_SPEED) 1.08f else 1f) *   // v1.8：咪噜祝福·疾风
-            metaSpeedMul(metaLv[META_SPEED])   // v2.1：疾步（局外独立乘区，全 0 级 =1.0 不变）
+            metaSpeedMul(metaLv[META_SPEED]) * factorSpeedMul()   // v2.1 疾步；v4.67 重靴 x0.92
 
     private fun effRateMul(): Float = weapon.rateMul * (1f + 0.15f * talentCount(T_RATE)) *
         effModRateMul(weapon) *   // v1.15：疾射机簧（间隔 ×0.85 ⇔ 速率 ÷0.85；v2.3 起经 effMod* 助手）
@@ -4154,7 +4240,7 @@ class Game(seed: Long = System.nanoTime()) {
 
     fun newRun(char: Int = CHAR_KNIGHT, diff: Int = DIFF_NORMAL, runMode: Int = MODE_STORY,
                seed: Long? = null, ng: Int = 0, seeded: Boolean = false,
-               contract: Int = CONTRACT_NONE) {
+               contract: Int = CONTRACT_NONE, factors: Int = 0) {
         character = char.coerceIn(0, CHAR_NAMES.size - 1)   // v2.3：角色扩到 4（刺客）
         mode = runMode.coerceIn(0, MODE_NAMES.size - 1)   // v2.0：模式与角色/难度一样在开局定下，整局不变；v2.2 加每日、v2.9 加连战（放行至 3）
         // v3.26：挑战契约仅主线/无尽可签——与 NG 仅主线同口径，在开局漏斗处强制：
@@ -4163,6 +4249,10 @@ class Game(seed: Long = System.nanoTime()) {
         // v4.0：远征与无尽同口径可签（书记局内改约的 canAmendContract 同步放行）。
         contractId = if (mode == MODE_STORY || mode == MODE_ENDLESS || mode == MODE_ABYSS)
             contract.coerceIn(CONTRACT_NONE, CONTRACT_NAMES.size - 1) else CONTRACT_NONE
+        // v4.67：因子同契约白名单（主线/无尽/远征）；非法掩码（未知位/选数>3）
+        // 一律落 0 不带病开局；须在 generateFloor 前落定（精英率/怪血即刻生效）
+        factorMask = if ((mode == MODE_STORY || mode == MODE_ENDLESS || mode == MODE_ABYSS) &&
+            factorMaskValid(factors)) factors else 0
         mode = runMode.coerceIn(0, MODE_NAMES.size - 1)   // v2.0：模式与角色/难度一样在开局定下，整局不变；v2.2 加每日、v2.9 加连战（放行至 3）
         // v2.2：每日挑战难度固定普通（全员同局的前提之一），在开局漏斗处强制，不靠 UI 自觉
         // v4.9：每周挑战同口径强制普通（契约/NG 已由上方名单天然排除，不叠加）
@@ -4192,6 +4282,7 @@ class Game(seed: Long = System.nanoTime()) {
         rageT = 0f; shieldHp = 0
         weapon = Weapon(WP_PISTOL, 0, 6)
         subWeapon = null; swapCdT = 0f; swapStrikeT = 0f; swapStrikeCdT = 0f; parryCountRun = 0   // v4.3/v4.66：副武器整局重置
+        swingT = 0f; swingRangeF = 0f; swingArcF = 0f; parryThisSwing = 0; parryEnergyThisSwing = 0f; parryEnergyResetT = 0f   // v4.67：挥砍几何/挡弹回能封顶残值新局清零（diff审查遗留）
         weaponGainHook?.invoke(weapon.type)   // v3.1：开局初始武器也算「曾装备」
         armorDef = 0; armorName = "布衣"
         // v2.7：防具整局重置（四槽清空、生命词条烘入量归零；maxHp 已在上方按角色+局外重算、不含词条）
@@ -4261,6 +4352,7 @@ class Game(seed: Long = System.nanoTime()) {
         // v3.26：签约播报（契约效果全在各漏斗现算、无开局一次性动作，此处只报一行）
         if (contractId in CONTRACT_NAMES.indices)
             say("📜 签下${CONTRACT_NAMES[contractId]}——${CONTRACT_FLAVOR[contractId]}")
+        if (factorMask != 0) say(factorSummary() + "（负面整局生效，奖励倍率挂金币/经验/残响）")   // v4.67
         // v4.9：每周规则播报（效果全在各漏斗现算，此处只报一行）
         if (isWeekly()) say(weeklySummary())
         // v4.11：宠物陪伴播报（名字随形态；关携带不报，避免刷屏只此一行）
@@ -5046,7 +5138,8 @@ class Game(seed: Long = System.nanoTime()) {
                     // genRnd 抽取次数不变，非该周恒 1.0 逐值不变）
                     val eliteP = (0.12f * diffEliteMul() +
                         (if (trialActive) TRIAL_ELITE_BONUS else 0f) +
-                        NG_ELITE_ADD_PER_LV * effNgLevel()) * contractEliteMul() * weeklyEliteMul()
+                        NG_ELITE_ADD_PER_LV * effNgLevel()) * contractEliteMul() * weeklyEliteMul() *
+                        factorEliteMul()   // v4.67 喧闹 x1.15 只改阈值
                     val eliteFirst = floor >= 4 && genRnd.nextFloat() < eliteP.coerceAtMost(effEliteCap())
                     repeat(n) { i ->
                         if (i == 0 && eliteFirst) spawnMonsterInRoom(r, pickEliteType(), true)
@@ -5643,7 +5736,7 @@ class Game(seed: Long = System.nanoTime()) {
         // v3.26：契约怪生命乘区是链尾的第一层（整局量、newRun 已落定）：同构地对已取整
         // 中间值再乘（contractScaledHp），诅咒在其后再乘——两层都只认各自标志、互不
         // 嵌套进连乘式；无契约时 contractScaledHp 恒等、与旧版逐值一致。
-        val mHpC = contractScaledHp(mHp)
+        val mHpC = factorScaledHp(contractScaledHp(mHp))   // v4.67 厚皮链尾层（契约后、诅咒前）
         val mHpF = curseScaledHp(mHpC, boss)
         val mAtkF = curseScaledAtk(mAtk, boss)
         val mDef = b[2] + if (!boss && effFloor() >= 6) 1 else 0   // v2.9：同上
@@ -6046,7 +6139,7 @@ class Game(seed: Long = System.nanoTime()) {
             (if (rageT > 0f) RAGE_DMG_MUL else 1f) *   // v3.15：狂暴药剂（20 秒，独立乘区；与轮间狂怒并列不互斥）
             (if (altarBlessing) ALTAR_BLESS_MUL else 1f) *   // v3.0：祭坛本层祝福（独立乘区，下层失效）
             (if (eliteBlessActive()) ELITE_BLESS_MUL else 1f) *   // v3.18：精英房祈福（现算判定：身处祈福房且未清空，独立乘区）
-            contractDmgMul() *   // v3.26：狂徒契约武器伤害（独立乘区，无契约恒 1.0）
+            contractDmgMul() * factorDmgMul() *   // v3.26 狂徒契约；v4.67 钝锋 x0.92
             (if (impBlessing == BLESS_POWER) 1.10f else 1f)).roundToInt()   // v1.8：咪噜祝福·蛮力
 
     // ================= 碰撞 =================
@@ -7050,8 +7143,8 @@ class Game(seed: Long = System.nanoTime()) {
             // 贴墙按攻击即可，不必等战斗乱弹命中）。冷却/弧口径与实战近战挥砍一致；
             // 无可砸物时保持旧行为（不挥、不耗冷却、不耗能量）。
             val barrelInArc = barrels.any { it.alive &&
-                hypot(it.x + 0.5f - fx, it.y + 0.5f - fy) <= MELEE_RANGE + 0.4f &&
-                angleDiff(atan2(it.y + 0.5f - fy, it.x + 0.5f - fx), faceAngle) <= MELEE_ARC }
+                hypot(it.x + 0.5f - fx, it.y + 0.5f - fy) <= meleeRangeOf(w) + 0.4f &&
+                angleDiff(atan2(it.y + 0.5f - fy, it.x + 0.5f - fx), faceAngle) <= meleeArcOf(w) }   // v4.67 武器几何口径
             // v4.66：无目标空挥扩展挡弹——敌弹进入挥砍射程时按攻击空挥击落，
             // 自动面向最近来弹（评审团必测项：多方向来弹取最近一发定朝向）；
             // 木桶/伪装墙空挥优先旧口径不转向。空挥不消费切入一击。
@@ -7059,17 +7152,20 @@ class Game(seed: Long = System.nanoTime()) {
                 .filter { !it.fromPlayer &&
                     hypot(it.fx - fx, it.fy - fy) <= meleeRangeOf(w) + 0.14f }
                 .minByOrNull { hypot(it.fx - fx, it.fy - fy) } else null
-            if (swingCd <= 0f && (barrelInArc || fakeWallInArc(MELEE_RANGE, MELEE_ARC) ||
+            if (swingCd <= 0f && (barrelInArc || fakeWallInArc(meleeRangeOf(w), meleeArcOf(w)) ||
                     parryTarget != null)) {
                 wearWeapon(w)   // v4.61：空挥砸桶/伪装墙同样磨损
                 swingCd = 0.36f / effRateMul()
-                if (!barrelInArc && parryTarget != null)
-                    faceAngle = atan2(parryTarget.fy - fy, parryTarget.fx - fx)
-                swingT = 0.18f; swingAngle = faceAngle; parryThisSwing = 0
+                // v4.67 diff审查：挡弹转向只改 swingAngle 不改 faceAngle
+                // （不劫持下一发远程方向/镜头）；砸桶/伪装墙走武器几何
+                // swingRangeF/swingArcF 与挡弹/伤害同源（大剑/战矛不再缩水）
+                swingT = 0.18f; parryThisSwing = 0
+                swingAngle = if (!barrelInArc && parryTarget != null)
+                    atan2(parryTarget.fy - fy, parryTarget.fx - fx) else faceAngle
                 swingRangeF = meleeRangeOf(w); swingArcF = meleeArcOf(w)
                 sfx("swing")
-                breakBarrelsInArc(MELEE_RANGE, MELEE_ARC)
-                breakFakeWallsInArc(MELEE_RANGE, MELEE_ARC)
+                breakBarrelsInArc(swingRangeF, swingArcF)
+                breakFakeWallsInArc(swingRangeF, swingArcF)
                 parryEnemyProjectiles()   // v4.66：挥砍瞬间即时判定
             }
             return
@@ -7088,8 +7184,8 @@ class Game(seed: Long = System.nanoTime()) {
             if (pt != null) {
                 wearWeapon(w)
                 swingCd = WP_INTERVAL[w.type] / effRateMul()
-                faceAngle = atan2(pt.fy - fy, pt.fx - fx)
-                swingT = 0.18f; swingAngle = faceAngle; parryThisSwing = 0
+                // v4.67：同上只改 swingAngle，不改 faceAngle
+                swingT = 0.18f; swingAngle = atan2(pt.fy - fy, pt.fx - fx); parryThisSwing = 0
                 swingRangeF = meleeRange; swingArcF = meleeArcOf(w)
                 sfx(weaponFireSfx(w.type))
                 parryEnemyProjectiles()
@@ -8289,7 +8385,7 @@ class Game(seed: Long = System.nanoTime()) {
         val curseMul = if (floorCurse) CURSE_GOLD_MUL else 1f
         // v2.7：防具贪婪词条作又一独立乘区与上连乘（无词条 =1.0 不变）
         val segMul = when { floor <= 5 -> 1.15f; floor >= 16 -> 0.85f; else -> 1f }   // v4.38 数值: 金币分段 前期x1.15后期x0.85修剪刀差
-        val g = (n * segMul * diffGoldMul() * metaGoldMul(metaLv[META_GREED]) * richMul * curseMul * armorGoldMul() * setGoldMul() * contractGoldMul() * weeklyGoldMul()).roundToInt()   // v2.8：霜语 4 件金币 ×1.15 再连乘；v3.26：契约金币乘区（苦行 ×1.3/市侩 ×1.5，整局量）再连乘，无契约恒 1.0 逐值不变；v4.9：每周金币乘区（盛宴 ×1.5/稀缺 ×1.3）再连乘，非该周恒 1.0
+        val g = (n * segMul * diffGoldMul() * metaGoldMul(metaLv[META_GREED]) * richMul * curseMul * armorGoldMul() * setGoldMul() * contractGoldMul() * weeklyGoldMul() * factorRewardMul()).roundToInt()   // v4.67 因子奖励倍率   // v2.8：霜语 4 件金币 ×1.15 再连乘；v3.26：契约金币乘区（苦行 ×1.3/市侩 ×1.5，整局量）再连乘，无契约恒 1.0 逐值不变；v4.9：每周金币乘区（盛宴 ×1.5/稀缺 ×1.3）再连乘，非该周恒 1.0
         gold += g
         goldEarned += g
         return g
@@ -8297,7 +8393,7 @@ class Game(seed: Long = System.nanoTime()) {
 
     private fun gainXp(amount: Int) {
         xp += (amount * diffXpMul() * metaXpMul(metaLv[META_XP]) * armorXpMul() * setXpMul() *
-            (if (floorCurse) CURSE_XP_MUL else 1f) * contractXpMul()).roundToInt()   // v1.8.2 难度漏斗 + v2.1 底蕴独立乘区 + v2.7 防具博学词条 + v2.8 霜语 2 件 ×1.10 + v3.16 诅咒回报层乘区 ×1.3（本层量；怪个体 xp 的狂怒烘入口径在 makeMonster，两处不重叠）+ v3.26 紧箍契约经验乘区 ×1.3（整局量，无契约恒 1.0 逐值不变）
+            (if (floorCurse) CURSE_XP_MUL else 1f) * contractXpMul() * factorRewardMul()).roundToInt()   // v4.67 因子奖励倍率   // v1.8.2 难度漏斗 + v2.1 底蕴独立乘区 + v2.7 防具博学词条 + v2.8 霜语 2 件 ×1.10 + v3.16 诅咒回报层乘区 ×1.3（本层量；怪个体 xp 的狂怒烘入口径在 makeMonster，两处不重叠）+ v3.26 紧箍契约经验乘区 ×1.3（整局量，无契约恒 1.0 逐值不变）
         while (xp >= xpNext()) {
             xp -= xpNext()
             level++
@@ -8382,6 +8478,7 @@ class Game(seed: Long = System.nanoTime()) {
         // v4.55：脆甲契约承伤乘区——同段独立乘区（×1.12、下限 1），在护盾吸收
         // 之前（护盾吃放大后的实际将受伤害，与减伤段同口径）；无契约恒 1.0 跳过
         if (contractId == CT_BRITTLE) dmg = max(1, (dmg * CONTRACT_TAKEN_MUL).roundToInt())
+        if (hasFactor(FC_CRACKED)) dmg = max(1, (dmg * 1.10f).roundToInt())   // v4.67 裂甲承伤（护甲后、护盾前）
         // v3.15：护盾药剂吸收——位置在全部减伤结算（定值抵扣 + 套装/坚韧/羁绊乘区）之后、
         // 扣血之前：护盾吃的是「实际将受伤害」，吸满后剩余才扣血；全额吸收时 dmg=0，
         // 下方吸血词缀按 dmg=0 结算（玩家没掉血、攻击者不回血），口径自洽。
@@ -8640,7 +8737,7 @@ class Game(seed: Long = System.nanoTime()) {
                 (if (championAuraActive(m)) CHAMPION_AURA_SPEED_MUL else 1f) *   // v4.5：冠军光环随从移速 +20%（现算）
                 (if (m.enraged) ENRAGE_SPEED_MUL else 1f) *   // v2.4：Boss 狂暴移速 ×1.2
                 diffSpeedMul() *   // v4.53：难度移速乘区（简单 ×1.0 逐值不变）
-                contractMonSpeedMul()   // v4.55：疾猎契约怪移速乘区（无契约恒 1.0）
+                contractMonSpeedMul() * factorMonSpeedMul()   // v4.55 疾猎契约；v4.67 疾群 x1.08
             val speed = MON_SPEED[m.type] * speedMul
             when (m.type) {
                 M_SKELETON -> {
@@ -10217,7 +10314,10 @@ class Game(seed: Long = System.nanoTime()) {
         if (swapStrikeCdT <= 0f) swapStrikeT = SWAP_STRIKE_WINDOW   // v4.66：内冷却外才开窗（防旋转吃满）
         fireCd = 0f; swingCd = 0f; chargeT = 0f
         weaponGainHook?.invoke(weapon.type)   // v3.1：图鉴武器收集（快切上身也是易主）
-        floaters.add(FloatText(fx, fy - 0.9f, 0.9f, "⇄ ${weapon.displayName()} · 切入一击!", 0xFFF5C542.toInt(), true))
+        // v4.67 diff审查：内冷中窗口没开就不报切入一击（反馈不说谎）
+        floaters.add(FloatText(fx, fy - 0.9f, 0.9f,
+            if (swapStrikeT > 0f) "⇄ ${weapon.displayName()} · 切入一击!"
+            else "⇄ ${weapon.displayName()}", 0xFFF5C542.toInt(), true))
         sfx("roll")
         return true
     }
@@ -10567,7 +10667,7 @@ class Game(seed: Long = System.nanoTime()) {
     fun resolveSpringDrink(): Int {
         if (pendingEvent != EV_EVENT_SPRING || eventUsed) return -1
         eventUsed = true
-        val heal = (maxHp * SPRING_HEAL_FRAC * contractHealMul()).roundToInt().coerceAtLeast(1)   // v3.26：苦行契约回复乘区同挂泉水畅饮（与 potionHeal 同口径）
+        val heal = (maxHp * SPRING_HEAL_FRAC * contractHealMul() * factorHealMul()).roundToInt().coerceAtLeast(1)   // v4.67 贫瘠   // v3.26：苦行契约回复乘区同挂泉水畅饮（与 potionHeal 同口径）
         val real = min(maxHp, hp + heal) - hp
         hp += real
         say("泉水甘冽：恢复 $real 点生命。")
@@ -10970,7 +11070,7 @@ class Game(seed: Long = System.nanoTime()) {
     fun resolveRiftCalm(): Int {
         if (pendingEvent != EV_EVENT_RIFT || eventUsed) return -1
         eventUsed = true
-        val heal = (maxHp * RIFT_HEAL_FRAC * contractHealMul()).roundToInt().coerceAtLeast(1)
+        val heal = (maxHp * RIFT_HEAL_FRAC * contractHealMul() * factorHealMul()).roundToInt().coerceAtLeast(1)   // v4.67 贫瘠
         val real = min(maxHp, hp + heal) - hp
         hp += real
         say("你稳住呼吸，裂隙的嗡鸣退了下去。恢复 $real 点生命。")
@@ -12153,6 +12253,10 @@ class Game(seed: Long = System.nanoTime()) {
                 "${eventWeapons!!.joinToString("/") { it.encode() }}," +
                 "${eventArmor?.encode() ?: "-"},$eventArmorSlot"
             else "-,-,-1")
+        // v4.67：尾部因子段（parts[47]：因子掩码 0..511、选数≤3）——存档版本
+        // 不升（仍 v14）：47 段旧档无此段，deserialize 缺省 0（零迁移）。
+        // 厚皮进 makeMonster 复现链，解析期须借用落位（同契约段口径）。
+        sb.append(';').append(factorMask)
         return sb.toString()
     }
 
@@ -12200,6 +12304,7 @@ class Game(seed: Long = System.nanoTime()) {
         val oldNgLevel = ngLevel   // v3.3：NG 乘区同理借用（主线档怪物的 maxHp/atk 靠周目数复现），失败恢复
         val oldFloorCurse = floorCurse   // v3.16：诅咒乘区同理借用（诅咒层怪物的 maxHp/atk 靠它复现），失败恢复
         val oldContract = contractId   // v3.26：契约乘区同理借用（契约局怪物的 maxHp 靠契约 id 复现），失败恢复
+        val oldFactorMask = factorMask   // v4.67：因子厚皮同理借用，失败恢复
         val oldRunSeed = runSeed   // v4.9：周规则由 runSeed 现算，怪物解析前借用落位，失败恢复
         fun bad(): Nothing = throw IllegalArgumentException("corrupt save")
         return try {
@@ -12297,6 +12402,18 @@ class Game(seed: Long = System.nanoTime()) {
                 if (nMode != MODE_STORY && nMode != MODE_ENDLESS && nMode != MODE_ABYSS && nContract != CONTRACT_NONE) bad()
             }
             contractId = nContract   // 借用落位（怪物解析前；落定阶段再正式写入，失败由 catch 恢复）
+            // v4.67：因子段（v14 尾部 parts[47]：掩码）——厚皮进 makeMonster
+            // 复现链，须在怪物解析前借用落位（同契约段）。47 段旧档缺省 0；
+            // 未知位/选数>3/非白名单模式带因子 = 写档逻辑写不出的组合，判损坏
+            // （与契约段一致性口径相同，不做 clamp 降级防奖励口径漂移）。
+            var nFactorMask = 0
+            if (parts[0] == "v14" && parts.size > 47 && parts[47].isNotEmpty()) {
+                nFactorMask = parts[47].toInt()
+                if (!factorMaskValid(nFactorMask)) bad()
+                if (nMode != MODE_STORY && nMode != MODE_ENDLESS && nMode != MODE_ABYSS &&
+                    nFactorMask != 0) bad()
+            }
+            factorMask = nFactorMask   // 借用落位（怪物解析前；失败由 catch 恢复）
             // v3.27：守望者段（v14 尾部 parts[34]：岑望初见标记,相遇次数）——纯对话状态、
             // 不影响任何复现，在此只读入临时量，落定阶段统一写入；34 段及更早的旧档
             // 无此段 → 默认未见/0 次。越界判损坏（与任务段同口径）。
@@ -13077,6 +13194,7 @@ class Game(seed: Long = System.nanoTime()) {
             }
             seededRun = nSeededRun   // v3.22：种子局标志落定（无此段的旧档恒 false）
             contractId = nContract   // v3.26：契约落定（解析期已借用同值；无契约段的旧档为默认 NONE）
+            factorMask = nFactorMask   // v4.67：因子落定（47 段旧档为 0）
             talents.clear(); talents.addAll(nTalents)
             // v1.8：NPC 状态写入（v4 旧档为默认值）
             forgeLevel = nForgeLevel; smithMet = nSmithMet
@@ -13169,6 +13287,7 @@ class Game(seed: Long = System.nanoTime()) {
             sealedTalents.clear(); sealedTalents.addAll(nSealed)
             subWeapon = nSubWeapon
             draftRerollCount = 0; swapCdT = 0f; swapStrikeT = 0f; swapStrikeCdT = 0f   // v4.66：切入窗口瞬时量读档清零
+            swingT = 0f; swingRangeF = 0f; swingArcF = 0f; parryThisSwing = 0; parryEnergyThisSwing = 0f; parryEnergyResetT = 0f   // v4.67：挥砍几何/回能封顶残值读档清零
             // v3.15：药水改造落定（无对应段的旧档为零库存）；狂暴/护盾是瞬时量不入档，
             // 读档一律清零（与地面装备寿命读档重置同为「续玩不占便宜也不吃亏」口径外的一次
             // 明示例外：增益不跨存档，计数才是资产）
@@ -13230,6 +13349,7 @@ class Game(seed: Long = System.nanoTime()) {
             ngLevel = oldNgLevel   // v3.3：NG 乘区借用恢复
             floorCurse = oldFloorCurse   // v3.16：诅咒乘区借用恢复
             contractId = oldContract   // v3.26：契约乘区借用恢复
+            factorMask = oldFactorMask   // v4.67：因子借用恢复
             runSeed = oldRunSeed   // v4.9：周规则借用恢复
             false
         }

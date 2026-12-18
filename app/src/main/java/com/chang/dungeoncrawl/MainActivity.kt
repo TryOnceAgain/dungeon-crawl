@@ -117,6 +117,8 @@ class MainActivity : Activity() {
     private var lastShardsEarned = 0
     // v3.26：最近一局契约带来的残响加成额（带契约结算 − 同参数无契约结算；非血税契约恒 0）
     private var lastContractBonus = 0
+    private var lastFactorBonus = 0   // v4.67：因子残响加成（展示量）
+    private var importApplied = false   // v4.67：导入成功后旧实例禁写档（防 onPause 写回旧局）
     // v4.9：最近一局每周脆皮英雄带来的残响加成额（展示量，结算页用；发放块内算）
     private var lastWeeklyBonus = 0
     // v4.14：最近一局献祭祭坛换得的残响加发额（展示量，结算页用；发放块内并入总额）
@@ -309,7 +311,8 @@ class MainActivity : Activity() {
         try { eventDialog?.dismiss() } catch (e: Exception) { }
         if (inGame && game.state == Game.STATE_PLAYING) {
             game.paused = true
-            saveRun(sync = true)   // v4.29：切后台关键点，等 commit 落盘再走
+            // v4.67：导入已替换档案时旧实例绝不写回旧局
+            if (!importApplied) saveRun(sync = true)   // v4.29：切后台关键点，等 commit 落盘再走
         }
         gameView.stopLoop()
         Sfx.onBackground()
@@ -953,6 +956,7 @@ class MainActivity : Activity() {
         val freshRun = paidKey != null && !alreadyPaid
         lastShardsEarned = 0
         lastContractBonus = 0   // v3.26：本局契约残响加成（展示量，结算页用；发放块内算）
+        lastFactorBonus = 0   // v4.67：因子加成展示量同口径
         lastWeeklyBonus = 0   // v4.9：本局脆皮周残响加成（展示量，结算页用；发放块内算）
         lastSacrificeBonus = 0   // v4.14：本局献祭残响加发（展示量，结算页用；发放块内算）
         lastCodexBonus = 0       // v4.46：图鉴档位残响加成额（展示量，发放块内算）
@@ -973,18 +977,30 @@ class MainActivity : Activity() {
                 // v4.0：远征走自己的结算——存入撤离按倍率、战死按三成（Game.expeditionPayout
                 // 唯一口径，含契约残响乘区）；仍共用同一道 run_id 防重，重复进结算不双发
                 game.isExpedition() -> game.expeditionPayout()
-                else -> Game.shardsForRun(game.floor, game.kills, game.state == Game.STATE_VICTORY, game.difficulty, game.ngLevel, game.contractId, game.weeklyRuleId())
+                else -> Game.shardsForRun(game.floor, game.kills, game.state == Game.STATE_VICTORY, game.difficulty, game.ngLevel, game.contractId, game.weeklyRuleId(), game.factorMask)   // v4.67 因子倍率
             }
             if (!game.isRush() && !game.isExpedition() && game.contractId in Game.CONTRACT_NAMES.indices) {
                 lastContractBonus = lastShardsEarned - Game.shardsForRun(
                     game.floor, game.kills, game.state == Game.STATE_VICTORY,
-                    game.difficulty, game.ngLevel, Game.CONTRACT_NONE, game.weeklyRuleId())
+                    game.difficulty, game.ngLevel, Game.CONTRACT_NONE, game.weeklyRuleId(),
+                    game.factorMask)
             }
             // v4.9：脆皮周加成额 = 带规则值 − 同参数无规则值（同契约加成展示口径）
             if (game.weeklyRuleId() == Game.WEEKLY_RULE_FRAGILE) {
                 lastWeeklyBonus = lastShardsEarned - Game.shardsForRun(
                     game.floor, game.kills, game.state == Game.STATE_VICTORY,
-                    game.difficulty, game.ngLevel, game.contractId, -1)
+                    game.difficulty, game.ngLevel, game.contractId, -1, game.factorMask)
+            }
+            // v4.67：因子加成额 = 带因子值 - 同参数无因子值（同源现算；
+            // 远征走 payout 差额、连战恒无因子为 0）
+            if (game.factorMask != 0) {
+                lastFactorBonus = if (game.isExpedition())
+                    lastShardsEarned - (if (game.expWithdrawn)
+                        Game.expeditionWithdrawOf(game.expShards, game.expTier, game.contractId)
+                        else Game.expeditionDeathOf(game.expShards, game.contractId))
+                else lastShardsEarned - Game.shardsForRun(
+                    game.floor, game.kills, game.state == Game.STATE_VICTORY,
+                    game.difficulty, game.ngLevel, game.contractId, game.weeklyRuleId(), 0)
             }
             // v4.14：献祭祭坛的残响加发并入本局发放（全模式同口径：事件房不进连战，
             // 连战 bonusShards 恒 0；远征不进 expShards 倍率池、按面额加发）
@@ -1261,8 +1277,11 @@ class MainActivity : Activity() {
         Updater.onResume(this)   // v4.26：未知来源授权页返回后自动续在线升级
         Sfx.onForeground()
         if (inGame) {
-            // 从后台切回时恢复游戏（有事件弹窗待处理时保持暂停，交给弹窗流程）
-            if (game.state == Game.STATE_PLAYING && game.pendingEvent == Game.EV_NONE) game.paused = false
+            // v4.67 外部评审余项：切后台只解除后台暂停——暂停菜单/大地图/
+            // 事件弹窗在场时回前台不得误解暂停（怪贴脸时地图打开血量冻结）
+            if (game.state == Game.STATE_PLAYING && game.pendingEvent == Game.EV_NONE &&
+                !pauseMenuShowing && !gameView.bigMapOpen &&
+                eventDialog?.isShowing != true) game.paused = false
             gameView.startLoop()
         }
     }
@@ -2499,6 +2518,8 @@ class MainActivity : Activity() {
             // v3.26：主线/无尽在开局漏斗处先过契约三选一（可跳过）——契约须在 newRun
             // 之前定下，第一层生成即刻吃契约口径；每日/连战由 promptContract 直接放行
             promptContract(selectedMode) { contract ->
+            // v4.67：契约之后自选因子（0~3 个叠加）；不签契约也弹
+            promptFactors(selectedMode, contract) { factors ->
                 // v2.2：每日挑战传当地日期种子（全员同日同局）；其余模式传 null 由 Game 取随机种子
                 // v3.3：周目仅主线传所选值（Game.newRun 对其余模式还会再强制 0，双保险）
                 game.newRun(selectedChar, selectedDifficulty, selectedMode,
@@ -2508,10 +2529,11 @@ class MainActivity : Activity() {
                         else -> null
                     },
                     if (selectedMode == Game.MODE_STORY) selectedNg else 0,
-                    contract = contract)
+                    contract = contract, factors = factors)
                 maybeGrantEarlySupply()   // v4.49
                 enterGame()
                 toastSeedCode()   // v3.22：开局信息报本局种子码（可分享/复现本局）
+            }
             }
         }
     }
@@ -2561,6 +2583,69 @@ class MainActivity : Activity() {
         val dialog = panelDialog(panel)
         dialogRef[0] = dialog
         dialog.setOnCancelListener { pick(Game.CONTRACT_NONE) }
+        dialog.show()
+    }
+
+    /**
+     * v4.67：因子自选面板——契约之后、newRun 之前弹（菜单/种子局共用）。
+     * 全池 9 因子固定序自选 0~3 个（整行点选切换、热区 shopButton ≥48dp），
+     * 实时显示奖励倍率与已签契约（叠乘可预期）；确认按当前选择开局，
+     * 取消/返回 = 无因子开局（不设惩罚）。每日/每周/连战不弹直接回调 0。
+     * 选择纯 UI 状态、不耗任何随机流；回调只执行一次（done 守卫同契约）。
+     */
+    private fun promptFactors(mode: Int, contract: Int, onPick: (Int) -> Unit) {
+        if (mode != Game.MODE_STORY && mode != Game.MODE_ENDLESS && mode != Game.MODE_ABYSS) {
+            onPick(0); return
+        }
+        if (!canShowDialog()) { onPick(0); return }
+        var mask = 0
+        var done = false
+        val dialogRef = arrayOfNulls<Dialog>(1)
+        fun pick(m: Int) {
+            if (done) return
+            done = true
+            dialogRef[0]?.dismiss()
+            onPick(m)
+        }
+        val panel = dialogPanel()
+        panel.addView(dialogTitle("🧬 选择因子"))
+        val head = TextView(this).apply {
+            textSize = UiKit.textSmall
+            setTextColor(UiKit.textSub)
+            setPadding(0, 0, 0, dp(8))
+        }
+        panel.addView(head)
+        val rows = ArrayList<Button>()
+        fun refresh() {
+            val n = Integer.bitCount(mask)
+            head.text = "自选至多 3 个因子叠加：每条整局负面换奖励点，" +
+                "统一奖励倍率挂金币/经验/残响。" +
+                (if (contract in Game.CONTRACT_NAMES.indices)
+                    "\n已签契约：${Game.CONTRACT_NAMES[contract]}（与因子倍率叠乘）" else "") +
+                "\n已选 $n/3 · 奖励 x" +
+                String.format(java.util.Locale.US, "%.2f", Game.factorRewardMulOf(mask))
+            for (id in Game.FACTOR_NAMES.indices) {
+                val on = mask and (1 shl id) != 0
+                rows[id].text = (if (on) "✅ " else "⬜ ") + Game.FACTOR_NAMES[id] +
+                    "：${Game.FACTOR_COST[id]} ⇄ 奖励 +${Game.FACTOR_POINTS[id]}%"
+                rows[id].alpha = if (on || n < Game.FACTOR_MAX_PICK) 1f else 0.45f
+            }
+        }
+        for (id in Game.FACTOR_NAMES.indices) {
+            val b = shopButton("") {
+                mask = if (mask and (1 shl id) != 0) mask and (1 shl id).inv()
+                    else if (Integer.bitCount(mask) < Game.FACTOR_MAX_PICK) mask or (1 shl id)
+                    else mask
+                refresh()
+            }
+            rows.add(b)
+            panel.addView(b)
+        }
+        panel.addView(shopButton("🚪 确认开局\n按当前选择下地牢（0 个 = 不带因子）。") { pick(mask) })
+        refresh()
+        val dialog = panelDialog(panel)
+        dialogRef[0] = dialog
+        dialog.setOnCancelListener { pick(0) }
         dialog.show()
     }
 
@@ -2707,9 +2792,13 @@ class MainActivity : Activity() {
         // v3.26：种子局同样在开局前自选契约（主线/无尽）——种子码只定图面，契约是
         // 玩家临场决定、不入种子码：同码重开同图、契约可换（入口文案已写明此口径）
         promptContract(p.mode) { contract ->
-            game.newRun(p.char, p.diff, p.mode, p.seed, p.ng, seeded = true, contract = contract)
-            enterGame()
-            toastSeedCode()
+            // v4.67：种子局因子临场自选、不入种子码（同契约口径）
+            promptFactors(p.mode, contract) { factors ->
+                game.newRun(p.char, p.diff, p.mode, p.seed, p.ng, seeded = true,
+                    contract = contract, factors = factors)
+                enterGame()
+                toastSeedCode()
+            }
         }
     }
 
@@ -2883,6 +2972,16 @@ class MainActivity : Activity() {
         if (game.contractId in Game.CONTRACT_NAMES.indices) {
             panel.addView(TextView(this).apply {
                 text = game.contractSummary()
+                textSize = UiKit.textSmall
+                setTextColor(UiKit.gold)
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, dp(8))
+            })
+        }
+        // v4.67：本局因子行（名称 + 奖励倍率；无因子不显示）
+        if (game.factorMask != 0) {
+            panel.addView(TextView(this).apply {
+                text = game.factorSummary()
                 textSize = UiKit.textSmall
                 setTextColor(UiKit.gold)
                 gravity = Gravity.CENTER
@@ -5149,6 +5248,16 @@ class MainActivity : Activity() {
      *  （dungeon_import_backup，可恢复），再整仓替换 commit 并复核关键槽；
      *  commit 失败/复核不过则用备份码回滚，原档案保持可读。 */
     private fun applyImportedSave(entries: Map<String, Any>) {
+        // v4.67 外部评审余项：导入前先失效全部在途写档（bump 各槽序号）并
+        // 等写档队列排空，防旧局迟到写档覆盖刚导入的档案；成功后置
+        // importApplied，旧 Activity 的 onPause 不再写回（recreate 新实例
+        // 读新档案）。排空超时也继续：序号已 bump，迟到任务会在提升前放弃。
+        for (seq in saveSeq) seq.incrementAndGet()
+        try {
+            saveExecutor.submit { }.get(3, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            android.util.Log.w("DungeonCrawl", "导入前写档队列排空超时，靠序号失效兜底", e)
+        }
         val backupPrefs = getSharedPreferences("dungeon_import_backup", Context.MODE_PRIVATE)
         val backupCode = SaveCode.encode(prefs.all)
         backupPrefs.edit().putString("backup_code", backupCode)
@@ -5176,6 +5285,7 @@ class MainActivity : Activity() {
                 Toast.LENGTH_LONG).show()
             return
         }
+        importApplied = true   // v4.67：旧实例禁写档
         Toast.makeText(this, "导入成功，正在重启…（原档案已留备份）", Toast.LENGTH_LONG).show()
         recreate()
     }
@@ -5379,7 +5489,7 @@ class MainActivity : Activity() {
         val unbanked = game.expShards
         // 预览用撤离公式直算：此刻 expWithdrawn 尚未置位，expeditionPayout() 会按
         // 「未撤离=战死口径」给三成数——那是结算收口专用，预览不能用它
-        val payoutNow = Game.expeditionWithdrawOf(unbanked, game.expTier, game.contractId)
+        val payoutNow = Game.expeditionWithdrawOf(unbanked, game.expTier, game.contractId, game.factorMask)   // v4.67 含因子倍率预览
         val nextTier = game.expTier + 1
         val dialogRef = arrayOfNulls<Dialog>(1)
         var done = false
@@ -5917,6 +6027,10 @@ class MainActivity : Activity() {
             notes += game.contractSummary() +
                 if (lastContractBonus > 0) " · 契约加成 +$lastContractBonus 残响" else ""
         }
+        if (game.factorMask != 0) {
+            notes += game.factorSummary() +
+                if (lastFactorBonus > 0) " · 因子加成 +$lastFactorBonus 残响" else ""
+        }
         section("本局记事", notes)
 
         // 战斗构成：总输出/承伤/最高单次 + 伤害来源占比
@@ -5933,6 +6047,7 @@ class MainActivity : Activity() {
         val shardLines = ArrayList<String>()
         shardLines += "残响 +$lastShardsEarned（余额 $lastShardsBalance）"
         if (lastWeeklyBonus > 0) shardLines += "📅 脆皮英雄加成 +$lastWeeklyBonus 残响"
+        if (lastFactorBonus > 0) shardLines += "🧬 因子加成 +$lastFactorBonus 残响"
         if (lastSacrificeBonus > 0) shardLines += "🩸 献祭祭坛 +$lastSacrificeBonus 残响"
         if (lastCodexBonus > 0) shardLines += "📖 图鉴档位加成 +$lastCodexBonus 残响" +
             "（已领 ${CodexLogic.shardBonusPct(codexClaimMask())} 档 · +${CodexLogic.shardBonusPct(codexClaimMask())}%）"
