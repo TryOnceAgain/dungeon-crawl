@@ -379,7 +379,12 @@ class Game(seed: Long = System.nanoTime()) {
     var factorMask: Int = 0
         private set
     fun hasFactor(id: Int): Boolean = factorMask and (1 shl id) != 0
-    fun factorRewardMul(): Float = factorRewardMulOf(factorMask)
+    /** v4.69：因子点数快照（开局按当时点数表落定、入存档 parts[47] 第二值；
+     *  -1 = 无快照旧档/未开局，按当前表回算。防日后调点数表漂移已开局奖励）。 */
+    var factorPointsSnap: Int = -1
+        private set
+    fun factorRewardMul(): Float =
+        if (factorPointsSnap >= 0) 1f + factorPointsSnap / 100f else factorRewardMulOf(factorMask)
     /** 因子·承伤乘区（裂甲 1.10）——挂 damagePlayer 护甲抵扣后段。 */
     fun factorTakenMul(): Float = if (hasFactor(FC_CRACKED)) 1.10f else 1f
     /** 因子·玩家移速乘区（重靴 0.92）——挂 playerSpeed。 */
@@ -735,6 +740,9 @@ class Game(seed: Long = System.nanoTime()) {
             else FACTOR_POINTS.indices.sumOf { if (mask and (1 shl it) != 0) FACTOR_POINTS[it] else 0 }
         /** 统一奖励倍率（纯函数）：无因子恒 1.0 逐值不变。 */
         fun factorRewardMulOf(mask: Int): Float = 1f + factorPointsOf(mask) / 100f
+        /** v4.69：带点数快照的奖励倍率（points<0 按掩码回算，旧调用逐值不变）。 */
+        fun factorRewardMulOf(mask: Int, points: Int): Float =
+            if (points >= 0) 1f + points / 100f else factorRewardMulOf(mask)
 
         // ---- v2.2：打击停顿（hit stop）参数（秒，模拟层时间缩放为 0 的时长）----
         const val HIT_STOP_CRIT = 0.05f    // 暴击命中
@@ -847,7 +855,7 @@ class Game(seed: Long = System.nanoTime()) {
         const val T_TERRAIN = 7
         val TERRAIN_NAMES = arrayOf("碎石带", "熔岩", "冰面", "虚空裂隙", "幽光苔")
         val TERRAIN_DESC = arrayOf("双方移速-10%", "站上每0.7秒受4伤（翻滚免疫，怪同吃）",
-            "双方移速+12%", "站上能量回复+5/秒、怪移速-10%", "站上武器伤害+10%")
+            "双方移速+12%", "站上能量回复+5/秒（能量上限100，溢出不存）、怪移速-10%", "站上武器伤害+10%")
         const val TERRAIN_SLOW_MUL = 0.90f    // 碎石带（双方）/ 裂隙（仅怪）
         const val TERRAIN_ICE_MUL = 1.12f     // 冰面（双方）
         const val TERRAIN_LAVA_DMG = 4        // 熔岩 tick（与地刺同档、怪同吃）
@@ -1220,6 +1228,57 @@ class Game(seed: Long = System.nanoTime()) {
         const val ENRAGE_SPEED_MUL = 1.2f      // 狂暴后移速 ×1.2
         const val ENRAGE_SUMMONS = 2           // 狂暴一次性召唤小怪数
 
+        // ---- v4.69：Boss 弹幕阶段化（元气骑士借鉴批；清单轮 4/4 选 A）----
+        // 三阶段按血量百分比：>70% 一阶段（现行扇形逐值不变）/ 70~40% 二阶段
+        // （扇形与环形交替，深渊新增环射）/ ≤40% 三阶段（扇→环→螺旋三循环，
+        // 魔王扇形中央弹追踪，深渊环射加密）。简单档门槛 60/30 晚进阶、环形/
+        // 螺旋发数 -2、螺旋更慢、追踪更钝，保持新手友好。半血狂暴（召唤/移速/
+        // 射速/专属招）原样保留与阶段轴并存；阶段结算以血量推导为准，存档
+        // 第 15 字段只作「预警已播+循环位」标记（清单轮 GLM 限定职责）。
+        const val BOSS_PHASE2_PCT = 70         // 二阶段门槛（血量 ≤70%）
+        const val BOSS_PHASE3_PCT = 40         // 三阶段门槛（血量 ≤40%）
+        const val BOSS_PHASE2_PCT_EASY = 60    // 简单档门槛（晚进阶）
+        const val BOSS_PHASE3_PCT_EASY = 30
+        val BOSS_PHASE_NAMES = arrayOf("一阶段", "二阶段", "三阶段")
+        const val BOSS_PHASE_SHIFT_TIME = 0.8f // 转换蓄势停顿（不移动不开火、玩家可打不无敌）
+        const val BOSS_PHASE_CLEAR_R = 6f      // 转换清弹半径（格，只清敌弹给喘息）
+        const val BOSS_RING_OGRE = 8           // 环形发数：食人魔
+        const val BOSS_RING_DEMON = 10         // 环形发数：魔王
+        const val BOSS_RING_ABYSS2 = 8         // 深渊环射二阶段发数
+        const val BOSS_RING_ABYSS3 = 10        // 深渊环射三阶段发数
+        const val BOSS_RING_SPEED = 3.6f       // 环形弹速（< 扇形 5.0，密度换可读）
+        const val BOSS_SPIRAL_OGRE = 12        // 螺旋发数：食人魔
+        const val BOSS_SPIRAL_DEMON = 16       // 螺旋发数：魔王
+        const val BOSS_SPIRAL_GAP = 0.07f      // 螺旋出弹间隔（秒/发）
+        const val BOSS_SPIRAL_GAP_EASY = 0.10f // 简单档螺旋更慢（清单轮 GLM/MiMo，复评 Kimi 再放宽）
+        const val BOSS_SPIRAL_STEP = 0.45f     // 螺旋角步长（rad/发，清单轮 GLM 补定）
+        const val BOSS_SPIRAL_STEP_EASY = 0.75f
+        const val BOSS_SPIRAL_SPEED = 4.0f     // 螺旋弹速
+        const val BOSS_BARRAGE_DMG_MUL = 0.8f  // 环形/螺旋单发伤 = 攻击 ×0.8（密度换单发）
+        const val BOSS_HOMING_SPEED = 3.4f     // 魔王三阶段追踪弹弹速（扇形中央弹替换）
+        const val BOSS_HOMING_TURN = 1.4f      // 追踪限速转向 rad/s（清单轮 MiMo 由 1.6 下调）
+        const val BOSS_HOMING_TURN_EASY = 1.0f
+        const val BOSS_HOMING_LIFE = 2.2f      // 追踪弹寿命（秒）
+        const val BOSS_HOMING_LIFE_EASY = 1.8f
+        const val BOSS_HOMING_DMG_MUL = 0.9f  // 追踪弹伤 = 攻击 ×0.9（复评修复轮：全伤唯一弹公平化）
+        const val ABYSS_RING_CD2 = 5.0f        // 深渊环射间隔：二阶段
+        const val ABYSS_RING_CD3 = 4.2f        // 深渊环射间隔：三阶段
+        const val BOSS_FIRE_FLOOR = 0.9f       // 招式间隔地板（狂暴×难度乘区后取 max，清单轮 GLM）
+        /** v4.69：阶段门槛（百分比，简单档晚进阶）；血条刻度与阶段推导共用。 */
+        fun bossPhasePcts(diff: Int): IntArray =
+            if (diff == DIFF_EASY) intArrayOf(BOSS_PHASE2_PCT_EASY, BOSS_PHASE3_PCT_EASY)
+            else intArrayOf(BOSS_PHASE2_PCT, BOSS_PHASE3_PCT)
+        /** v4.69：由血量推导阶段 0/1/2（纯函数；临界含等号：恰 70% 进二阶段）。 */
+        fun bossPhaseOf(hp: Int, maxHp: Int, diff: Int): Int {
+            if (maxHp <= 0 || hp <= 0) return 0
+            val pcts = bossPhasePcts(diff)
+            return when {
+                hp * 100 <= maxHp * pcts[1] -> 2
+                hp * 100 <= maxHp * pcts[0] -> 1
+                else -> 0
+            }
+        }
+
         // ---- v3.17：Boss 二阶段专属招式（都挂 enraged 之后解锁，未狂暴绝不触发；
         // 二阶段不是数值变大，是多一招要学的动作——哈迪斯/空洞骑士口径）----
         // 食人魔·跳劈：锁定玩家当前格 → 预警 → 腾空 → 落地 AoE → 硬直
@@ -1533,8 +1592,8 @@ class Game(seed: Long = System.nanoTime()) {
             "贪婪又机灵的小个子，一见金币就两眼放光，脚程比看上去快得多。三到六格外它会压低身子、猛地疾跑扑近：看见它闪烁预警就横向躲开，别往后直退。",
             "被裂隙回声唤起的旧战场亡骨，生前的箭术还留在骨头里。动作迟缓但箭口硬；每第三轮射击会连珠三箭（单支略弱），数着轮次、把翻滚留给连发。绕柱走位或近身点杀都稳妥。",
             "地牢中层的蛮力打手，血厚攻高，一斧子能去半管血。贴身一格半它会举斧蓄力旋风斩——地面红圈亮起就立刻退出圈外；拉开距离放风筝，它的脚步追不上子弹。",
-            "镇守第 10 层的巨怪，三十年前是骑士团的伙夫，如今只剩蛮力与食欲。血量过半会狂暴、还会唤来小怪，进门前先把药水备好。",
-            "三十年前以身为锁的骑士团长霍恩，被裂隙回声同化成的魔王。扇形弹幕压迫感极强，半血狂暴后更甚——带满药水，去接他回家。",
+            "镇守第 10 层的巨怪，三十年前是骑士团的伙夫，如今只剩蛮力与食欲。血量过半会狂暴、还会唤来小怪，进门前先把药水备好。弹幕分三阶段：七成血起扇形与环形交替、四成血起卷起螺旋弹幕——阶段转换它会蓄势停顿，那是白打的窗口。",
+            "三十年前以身为锁的骑士团长霍恩，被裂隙回声同化成的魔王。扇形弹幕压迫感极强，半血狂暴后更甚——带满药水，去接他回家。七成血起扇环交替、四成血起螺旋弹幕加一发追踪弹（绕柱可甩），阶段转换蓄势停顿是输出窗口。",
             "同行或同列对上眼就会后仰蓄力、直线冲锋，撞击一下伤害极高。看它预警时横向躲开；它撞墙眩晕的工夫，是白打的好机会。",
             "正面举着塔盾的重装怪，正面攻击大半被盾面挡下。绕到侧后输出，或者用穿透、爆炸绕开那面盾。",
             "躲在后排不断唤起亡骨的邪术师，自身脆得像纸。优先突进点掉它，不然怪会越打越多。",
@@ -1542,7 +1601,7 @@ class Game(seed: Long = System.nanoTime()) {
             "为同伴疗伤的萨满祭司，从不给自己和 Boss 回血。开打先点掉它，否则前排的怪会越打越精神。",
             "地牢里手脚最快的窃贼，贴身瞬间摸走你一笔金币、顶着赃款袋撒腿就跑。追！它逃窜只有 4 秒，追上击杀赃款双倍奉还；让它跑掉，赃款就被没收了。",
             "一面会走路的魔镜，生成瞬间照下你当前的武器并学去打法：近战它突进挥砍，远程它三连扇射，法杖它在你脚下布延迟法阵。按它学的武器打：扇射贴脸躲、法阵看红圈走位、突进侧闪；它永远只盯你本人。",
-            "镇守第 15 层的深渊守望者——裂隙在冰层之下睁开的第一只眼，深渊回廊的看门人。它会压低身形直线冲锋：青色预警线亮起就横向躲开，它撞墙眩晕的片刻是集火窗口；它还会在你脚下与四周布深渊法阵，青圈亮起就立刻离开圈心。半血狂暴后冲锋会二段连冲、法阵变四圈——留好翻滚，别贪刀。",
+            "镇守第 15 层的深渊守望者——裂隙在冰层之下睁开的第一只眼，深渊回廊的看门人。它会压低身形直线冲锋：青色预警线亮起就横向躲开，它撞墙眩晕的片刻是集火窗口；它还会在你脚下与四周布深渊法阵，青圈亮起就立刻离开圈心。半血狂暴后冲锋会二段连冲、法阵变四圈——留好翻滚，别贪刀。七成血起它还会环射裂渊弹幕、四成血加密，转换蓄势时抓紧输出。",
             "躲在房角架弩的冷血射手，红线瞄准时它在算你的走位。蓄力 1.2 秒的瞄准线转速有限——横向变速或绕柱断它的视线，线停稳前别站在原地；贴身逼它后撤，它就没空架弩。狙击弹穿透成线，别和队友（怪）站成一列。",
             "披着暗影的猎手，远看只有一层微光轮廓，贴到两格半内才现形扑击。留意地面那团不对劲的影子，听见扑击就侧闪；打中它能逼它显形一秒，集火窗口就在那一秒。"
         )
@@ -2244,7 +2303,7 @@ class Game(seed: Long = System.nanoTime()) {
          *  game.difficulty（每日强制普通、天然不吃加成），无尽/主线同口径。 */
         fun shardsForRun(floor: Int, kills: Int, victory: Boolean, diff: Int = DIFF_NORMAL, ng: Int = 0,
                          contract: Int = CONTRACT_NONE, weeklyRule: Int = -1,
-                         factorMask: Int = 0): Int {
+                         factorMask: Int = 0, factorPoints: Int = -1): Int {
             val base = floor * 2 + kills / 5 + if (victory) META_VICTORY_BONUS else 0
             // v3.3：NG 乘区与难度乘区并列相乘（ng 由 MainActivity 结算点传入 game.ngLevel；
             // 非主线局 ngLevel 恒 0、天然不吃，无尽同口径）
@@ -2254,7 +2313,7 @@ class Game(seed: Long = System.nanoTime()) {
             // 只有脆皮周 ×1.5，其余周与非每周局恒 1.0、逐值不变，见 weeklyShardsMul）
             // v4.67：因子奖励倍率再并列（无因子恒 1.0 逐值不变）
             return (base * diffShardsMul(diff) * ngShardsMul(ng) * contractShardsMul(contract) *
-                weeklyShardsMul(weeklyRule) * factorRewardMulOf(factorMask)).roundToInt()
+                weeklyShardsMul(weeklyRule) * factorRewardMulOf(factorMask, factorPoints)).roundToInt()
         }
         /** v3.3：残响的 NG 乘区——每级 +25%（ng=0 时 ×1.0，旧口径逐值不变）。 */
         fun ngShardsMul(ng: Int): Float = 1f + NG_SHARDS_PER_LV * ng
@@ -2291,14 +2350,14 @@ class Game(seed: Long = System.nanoTime()) {
         /** 存入撤离的带回量（纯函数）：未存 × 倍率，再并列契约残响乘区（血税 ×1.5，
          *  与 shardsForRun 同口径——远征结算即本局的残响结算）。 */
         fun expeditionWithdrawOf(unbanked: Int, tier: Int, contract: Int = CONTRACT_NONE,
-                                 factorMask: Int = 0): Int =
+                                 factorMask: Int = 0, factorPoints: Int = -1): Int =
             (unbanked * expeditionMultOf(tier) * contractShardsMul(contract) *
-                factorRewardMulOf(factorMask)).roundToInt()
+                factorRewardMulOf(factorMask, factorPoints)).roundToInt()
         /** 战死带回量（纯函数）：未存 × 30% 向下取整，再并列契约残响乘区（同上）。 */
         fun expeditionDeathOf(unbanked: Int, contract: Int = CONTRACT_NONE,
-                              factorMask: Int = 0): Int =
+                              factorMask: Int = 0, factorPoints: Int = -1): Int =
             (unbanked * EXP_DEATH_KEEP * contractShardsMul(contract) *
-                factorRewardMulOf(factorMask)).toInt()
+                factorRewardMulOf(factorMask, factorPoints)).toInt()
 
         // ---- v3.4：战绩统计（纯函数层；计数存 prefs 的 stats_* 键归 MainActivity，不进游戏存档） ----
         /** 战绩数字格式：千分位（如 12,345）。 */
@@ -2835,6 +2894,15 @@ class Game(seed: Long = System.nanoTime()) {
         var flashT = 0f
         var halfLineShown = false   // v1.8：Boss 半血台词已播（一次性）
         var enraged = false         // v2.4：Boss 狂暴已触发（一次性；入存档怪物段第 12 字段，读档不重复召唤）
+        // v4.69：Boss 弹幕阶段标记（入存档怪物段第 15 字段：低 2 bit 阶段 + 高位循环位；
+        // 只作预警已播/循环位标记，阶段结算以 bossPhaseOf 血量推导为准，旧档缺省推导）
+        var bossPhase = 0           // 已播报到的阶段 0/1/2
+        var bossPattern = 0         // 弹幕循环位（二阶段扇/环交替、三阶段扇/环/螺旋）
+        var phaseShiftT = 0f        // 阶段转换蓄势剩余（瞬时量不入档；>0 不移动不开火）
+        var spiralLeft = 0          // 螺旋剩余发数（瞬时量；>0 引导站桩）
+        var spiralT = 0f            // 螺旋出弹计时
+        var spiralA = 0f            // 螺旋当前角度
+        var ringCd = 2.5f           // 深渊环射冷却（瞬时量；进二阶段时压到 1.5）
         var champion = false        // v4.5：冠军怪标志（elite=true 的小队领袖；入存档怪段第 14 字段，旧档默认 false；光环现算不入档）
         // v3.17：Boss 二阶段招式状态（全为瞬时量、不入存档，读档后从初始态开始——与眩晕/引信同口径）
         var isEcho = false          // 魔王回声分身标志（type 仍 M_DEMON；存档时不写入怪段，见 serialize）
@@ -2964,7 +3032,7 @@ class Game(seed: Long = System.nanoTime()) {
                      var split: Boolean = false, var kind: Int = 0) {
         // kind: 0 普通弹， 1 回旋镖， 2 月刃轮（环绕，v1.12）， 3 爆裂弩（爆炸，v1.12），
         // 4 追踪蜂刺（限速转向，v3.25），5 宠物泡泡（v4.6，命中走 fromTalent 口径），
-        // 6 炮台弹（v4.15，命中走 fromTalent 口径、归技能）
+        // 6 炮台弹（v4.15，命中走 fromTalent 口径、归技能），7 敌方追踪弹（v4.69 魔王三阶段，限速转向玩家）
         var phase = 0
         var outT = 0f
         var ownerId = -1             // v3.2：敌方弹的发射怪 id（供吸血词缀归属；玩家弹不用，-1 = 无来源）
@@ -3147,8 +3215,8 @@ class Game(seed: Long = System.nanoTime()) {
             floor % EXP_CHOICE_EVERY == 0 && floor > expLastChoiceFloor
     /** 本局远征结算带回量（recordRunEnd 唯一发放口径）：撤离走倍率公式、战死走三成公式。 */
     fun expeditionPayout(): Int =
-        if (expWithdrawn) expeditionWithdrawOf(expShards, expTier, contractId, factorMask)
-        else expeditionDeathOf(expShards, contractId, factorMask)
+        if (expWithdrawn) expeditionWithdrawOf(expShards, expTier, contractId, factorMask, factorPointsSnap)
+        else expeditionDeathOf(expShards, contractId, factorMask, factorPointsSnap)
     /** 存入撤离（抉择落定）：整局以 VICTORY 收场（回主线结局页由 MainActivity 按模式门控、
      *  不会误播）；结算仍走 recordRunEnd 的 run_id 防重，重复调用/重复进结算不双发。 */
     fun withdrawExpedition(): Boolean {
@@ -4300,6 +4368,7 @@ class Game(seed: Long = System.nanoTime()) {
         // 一律落 0 不带病开局；须在 generateFloor 前落定（精英率/怪血即刻生效）
         factorMask = if ((mode == MODE_STORY || mode == MODE_ENDLESS || mode == MODE_ABYSS) &&
             factorMaskValid(factors)) factors else 0
+        factorPointsSnap = factorPointsOf(factorMask)   // v4.69：点数快照随开局落定
         mode = runMode.coerceIn(0, MODE_NAMES.size - 1)   // v2.0：模式与角色/难度一样在开局定下，整局不变；v2.2 加每日、v2.9 加连战（放行至 3）
         // v2.2：每日挑战难度固定普通（全员同局的前提之一），在开局漏斗处强制，不靠 UI 自觉
         // v4.9：每周挑战同口径强制普通（契约/NG 已由上方名单天然排除，不叠加）
@@ -7826,6 +7895,55 @@ class Game(seed: Long = System.nanoTime()) {
         if (m.hp <= 0) killMonster(m, if (resolvedSrc == SRC_WEAPON) snapType else -1)   // v4.64 熟练归发射武器
     }
 
+    /** v4.69：Boss 当前阶段（血量推导，结算口径；bossPhase 字段只是预警标记）。 */
+    fun bossPhaseNow(m: Monster): Int = bossPhaseOf(m.hp, m.maxHp, difficulty)
+
+    /** v4.69：环形弹幕一轮（起始角走战斗流掷点，不碰生成流；单发伤 ×0.8、
+     *  弹速 3.6，密度换单发与可读性，数值逐项披露于 ROADMAP）。 */
+    private fun bossRing(m: Monster, n: Int) {
+        val dmg = max(1, (m.atk * BOSS_BARRAGE_DMG_MUL).roundToInt())
+        val a0 = rnd.nextFloat() * (2 * Math.PI).toFloat()
+        for (i in 0 until n) {
+            val a = a0 + i * (2 * Math.PI).toFloat() / n
+            projectiles.add(Projectile(m.fx, m.fy, cos(a) * BOSS_RING_SPEED,
+                sin(a) * BOSS_RING_SPEED, dmg, false).apply { ownerId = m.id })
+        }
+        spawnParticle(m.fx, m.fy, 0xFFFF8A3B.toInt(), 10, 2.6f)
+    }
+
+    /**
+     * v4.69：Boss 阶段转换（血量首次跌破 70/40% 门槛，简单档 60/30；每阶段
+     * 一次，bossPhase 标记防重播且入存档）。转换给玩家可读窗口：0.8 秒蓄势
+     * 停顿（不移动不开火、玩家可打不无敌——奖励压制不打断爆发）+ 清掉 6 格
+     * 内敌弹 + 浮字/播报/音效/脉冲环。蓄势期间不触发下一阶段（阶段锁，
+     * 清单轮 DeepSeek）：高爆发连穿双门槛时蓄势结束后逐段补播，不跳变。
+     * 跳劈腾空/深渊冲锋中不触发（帧检处延后到招式收尾），防状态机打架。
+     */
+    private fun triggerBossPhase(m: Monster, phase: Int) {
+        m.bossPhase = phase
+        m.bossPattern = 0          // 循环位清零（清单轮 MiMo：新阶段从扇形起手可读）
+        m.spiralLeft = 0
+        m.phaseShiftT = BOSS_PHASE_SHIFT_TIME
+        if (m.type == M_ABYSS) m.ringCd = min(m.ringCd, 1.5f)
+        // 清弹喘息：只清敌弹（含追踪弹），玩家弹/宠物弹不动
+        projectiles.removeAll { !it.fromPlayer &&
+            hypot(it.fx - m.fx, it.fy - m.fy) <= BOSS_PHASE_CLEAR_R }
+        bossPhaseT = BOSS_PHASE_TIME; bossPhaseX = m.fx; bossPhaseY = m.fy
+        sfx("boss")
+        pulseHaptic(A11yLogic.HAPTIC_BOSS)
+        shake = max(shake, 0.35f)
+        spawnParticle(m.fx, m.fy, 0xFFFF8A3B.toInt(), 18, 3.4f)
+        val pattern = when {
+            m.type == M_ABYSS -> if (phase == 1) "裂渊环射" else "环射加密"
+            phase == 1 -> "扇形与环形交替"
+            m.type == M_DEMON -> "螺旋弹幕+追踪弹"
+            else -> "螺旋弹幕"
+        }
+        floaters.add(FloatText(m.fx, m.fy - m.radius - 0.5f, 1.2f,
+            "${BOSS_PHASE_NAMES[phase]}·$pattern！", 0xFFFF8A3B.toInt(), true))
+        say("${m.name} 进入${BOSS_PHASE_NAMES[phase]}——$pattern，小心走位！")
+    }
+
     /**
      * v2.4：Boss 狂暴触发（一次性，enraged 标志防重复；回血不重置——祭司奶不到 Boss、
      * 玩家也无回 Boss 血的路径，标志只置位不清零）。效果：移速 ×1.2 与扇形弹间隔 ×0.7
@@ -8714,7 +8832,9 @@ class Game(seed: Long = System.nanoTime()) {
                     if (m.hp <= 0) { killMonster(m); continue }
                 }
             }
-            // 地形伤害（怪物同样受地刺/毒池影响）
+            // 地形伤害（怪物同样受地刺/毒池影响；v4.69 核实同帧去重：单一
+            // hazardT 累加器、tick 后清零，击退落入只抬累加器不直伤——同帧
+            // 至多结算一次，v469test 断言覆盖）
             val mTile = tile(m.fx.toInt(), m.fy.toInt())
             if (mTile == T_SPIKES || mTile == T_POISON || isLavaTile(mTile)) {   // v4.68 熔岩怪同吃
                 m.hazardT += dt
@@ -8754,6 +8874,16 @@ class Game(seed: Long = System.nanoTime()) {
             // v2.4：Boss 狂暴帧检——毒/燃/地形等绕过 damageMonster 的掉血路径把 Boss 压到
             // 半血以下时，也在此补触发（与 damageMonster 内的挂钩共用一次性标志，不重复）
             if (m.isBoss && !m.isEcho && !m.enraged && m.hp in 1..m.maxHp / 2) triggerEnrage(m)
+
+            // v4.69：Boss 阶段帧检——蓄势递减中不触发下一阶段（阶段锁）；
+            // 跳劈/冲锋招式中延后；阶段只进不退（回血路径不存在，标记防重播）
+            if (m.isBoss && !m.isEcho && m.hp > 0) {
+                if (m.phaseShiftT > 0f) m.phaseShiftT -= dt
+                else if (m.leapPhase == 0 && !(m.type == M_ABYSS && m.mode != 0)) {
+                    val ph = bossPhaseNow(m)
+                    if (ph > m.bossPhase) triggerBossPhase(m, ph)
+                }
+            }
 
             val dx = fx - m.fx; val dy = fy - m.fy
             val dist = hypot(dx, dy)
@@ -8923,23 +9053,77 @@ class Game(seed: Long = System.nanoTime()) {
                             if (m.echoCd <= 0f) { summonEcho(m); m.echoCd = ECHO_RESUMMON_CD * diffBossCdMul() }
                         }
                     }
-                    if (!leaping) {
-                        if (dist > m.radius + PLAYER_RADIUS + 0.05f) {
+                    // v4.69：螺旋引导出弹（站桩逐发旋转；蓄势/跳劈期间暂停出弹）
+                    if (!leaping && m.phaseShiftT <= 0f && m.spiralLeft > 0) {
+                        m.spiralT -= dt
+                        val gap = if (difficulty == DIFF_EASY) BOSS_SPIRAL_GAP_EASY else BOSS_SPIRAL_GAP
+                        val step = if (difficulty == DIFF_EASY) BOSS_SPIRAL_STEP_EASY else BOSS_SPIRAL_STEP
+                        val sdmg = max(1, (m.atk * BOSS_BARRAGE_DMG_MUL).roundToInt())
+                        while (m.spiralT <= 0f && m.spiralLeft > 0) {
+                            projectiles.add(Projectile(m.fx, m.fy,
+                                cos(m.spiralA) * BOSS_SPIRAL_SPEED, sin(m.spiralA) * BOSS_SPIRAL_SPEED,
+                                sdmg, false).apply { ownerId = m.id })
+                            m.spiralA += step; m.spiralLeft--; m.spiralT += gap
+                        }
+                    }
+                    if (!leaping && m.phaseShiftT <= 0f) {
+                        // 螺旋引导期站桩不追击（可读的出弹源，清单轮 MiMo）
+                        if (m.spiralLeft <= 0 && dist > m.radius + PLAYER_RADIUS + 0.05f) {
                             chaseMove(m, dx / dist, dy / dist, speed, dt)
                         }
                         if (m.fireCd <= 0f && dist <= 8.5f && lineOfSight(m.fx, m.fy, fx, fy)) {
                             // v2.4：狂暴后攻击间隔 ×0.7（扇形弹是 Boss 的主攻击节拍，接触伤害走全局节拍不缩放）
                             // v3.17：回声分身扇射更疏（ECHO_FAN_CD），且分身永不狂暴、不吃 ×0.7
-                            m.fireCd = (if (m.type == M_DEMON) {
+                            // v4.69：间隔地板 0.9s（狂暴×难度乘区叠加后取 max，现行最小
+                            // 1.79s 不受影响，纯防未来乘区叠穿可读上限）
+                            m.fireCd = max(BOSS_FIRE_FLOOR, (if (m.type == M_DEMON) {
                                 if (m.isEcho) ECHO_FAN_CD else BOSS_FAN_CD
                             } else BOSS_FAN_CD + 0.5f) *
                                 (if (m.enraged) ENRAGE_FIRE_MUL else 1f) *
-                                diffBossCdMul()   // v4.53：难度招式密度（简单逐值不变）
-                            val base = atan2(dy, dx)
-                            val n = if (m.type == M_DEMON) (if (m.isEcho) ECHO_FAN_COUNT else 5) else 3
-                            for (i in 0 until n) {
-                                val a = base + (i - (n - 1) / 2f) * 0.16f
-                                projectiles.add(Projectile(m.fx, m.fy, cos(a) * 5f, sin(a) * 5f, m.atk, false).apply { ownerId = m.id })
+                                diffBossCdMul())   // v4.53：难度招式密度（简单逐值不变）
+                            // v4.69：弹幕模式按阶段循环——一阶段恒扇形（逐值不变）；
+                            // 二阶段扇/环交替；三阶段扇→环→螺旋。回声分身恒扇形。
+                            val phase = if (m.isEcho) 0 else bossPhaseNow(m)
+                            val pattern = when (phase) {
+                                1 -> m.bossPattern % 2
+                                2 -> m.bossPattern % 3
+                                else -> 0
+                            }
+                            if (!m.isEcho) m.bossPattern++
+                            val easyCut = if (difficulty == DIFF_EASY) 2 else 0
+                            when (pattern) {
+                                1 -> bossRing(m, (if (m.type == M_DEMON) BOSS_RING_DEMON
+                                    else BOSS_RING_OGRE) - easyCut)
+                                2 -> {
+                                    m.spiralLeft = (if (m.type == M_DEMON) BOSS_SPIRAL_DEMON
+                                        else BOSS_SPIRAL_OGRE) - easyCut
+                                    m.spiralT = 0f
+                                    m.spiralA = atan2(dy, dx)   // 螺旋自玩家方向起卷
+                                    floaters.add(FloatText(m.fx, m.fy - m.radius - 0.4f, 0.7f,
+                                        "螺旋弹幕！", 0xFFFF8A3B.toInt(), true))
+                                }
+                                else -> {
+                                    val base = atan2(dy, dx)
+                                    val n = if (m.type == M_DEMON) (if (m.isEcho) ECHO_FAN_COUNT else 5) else 3
+                                    for (i in 0 until n) {
+                                        val a = base + (i - (n - 1) / 2f) * 0.16f
+                                        // v4.69：魔王三阶段扇形中央弹改追踪（kind=7，
+                                        // 弹速 3.4、伤 ×0.9，限速转向见 updateProjectiles；
+                                        // 发射浮字预警+异色渲染，复评修复轮公平化）
+                                        if (m.type == M_DEMON && !m.isEcho && phase == 2 && i == (n - 1) / 2) {
+                                            floaters.add(FloatText(m.fx, m.fy - m.radius - 0.4f, 0.7f,
+                                                "追踪弹！", 0xFFFF4FD8.toInt(), true))
+                                            projectiles.add(Projectile(m.fx, m.fy,
+                                                cos(a) * BOSS_HOMING_SPEED, sin(a) * BOSS_HOMING_SPEED,
+                                                max(1, (m.atk * BOSS_HOMING_DMG_MUL).roundToInt()), false,
+                                                life = if (difficulty == DIFF_EASY) BOSS_HOMING_LIFE_EASY
+                                                    else BOSS_HOMING_LIFE,
+                                                kind = 7).apply { ownerId = m.id })
+                                        } else {
+                                            projectiles.add(Projectile(m.fx, m.fy, cos(a) * 5f, sin(a) * 5f, m.atk, false).apply { ownerId = m.id })
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -8950,6 +9134,10 @@ class Game(seed: Long = System.nanoTime()) {
                     // 与现有两 Boss 不重复：食人魔是扇射+跳劈、魔王是扇射+召唤+分身，本体两招
                     // 都是「位置博弈」型（预警线躲冲锋、红圈躲法阵），无弹幕无召唤（狂暴通用
                     // 召唤在 triggerEnrage 收口，不在此分支）。
+                    // v4.69：阶段蓄势期间深渊停招（冷却一并冻结，蓄势后恢复节拍）
+                    if (m.phaseShiftT > 0f) {
+                        // 蓄势停顿：不移动不开火（帧检处递减 phaseShiftT）
+                    } else {
                     m.abyssChargeCd -= dt
                     m.abyssCircleCd -= dt
                     when (m.mode) {
@@ -9027,7 +9215,21 @@ class Game(seed: Long = System.nanoTime()) {
                                 }
                                 spawnParticle(fx, fy, 0xFF2EC4B6.toInt(), 8, 2.2f)
                             }
+                            // v4.69：深渊环射——二阶段起新增弹幕轴（此前无弹幕），
+                            // 三阶段加密；冲锋/法阵节拍不变，环射独立冷却
+                            val aPhase = bossPhaseNow(m)
+                            if (aPhase >= 1) {
+                                m.ringCd -= dt
+                                if (m.ringCd <= 0f && dist <= 9f) {
+                                    m.ringCd = (if (aPhase == 2) ABYSS_RING_CD3 else ABYSS_RING_CD2) *
+                                        diffBossCdMul()
+                                    bossRing(m, (if (aPhase == 2) BOSS_RING_ABYSS3
+                                        else BOSS_RING_ABYSS2) -
+                                        (if (difficulty == DIFF_EASY) 2 else 0))
+                                }
+                            }
                         }
+                    }
                     }
                 }
                 M_CHARGER -> {
@@ -9665,6 +9867,21 @@ class Game(seed: Long = System.nanoTime()) {
                         val sp = hypot(p.vx, p.vy)
                         p.vx = cos(na) * sp; p.vy = sin(na) * sp
                     }
+                }
+            }
+            // v4.69 敌方追踪弹（kind=7）：积分前朝玩家限速转向（保持速率；
+            // 简单档更钝，翻滚/绕柱可甩开——寿命到或撞墙走通用口径）
+            if (p.kind == 7 && !p.fromPlayer) {
+                val dx = fx - p.fx; val dy = fy - p.fy
+                if (hypot(dx, dy) > 0.001f) {
+                    val turn = if (difficulty == DIFF_EASY) BOSS_HOMING_TURN_EASY else BOSS_HOMING_TURN
+                    val cur = atan2(p.vy, p.vx)
+                    var diff = atan2(dy, dx) - cur
+                    while (diff > Math.PI) diff -= (2 * Math.PI).toFloat()
+                    while (diff < -Math.PI) diff += (2 * Math.PI).toFloat()
+                    val na = cur + diff.coerceIn(-turn * dt, turn * dt)
+                    val sp = hypot(p.vx, p.vy)
+                    p.vx = cos(na) * sp; p.vy = sin(na) * sp
                 }
             }
             // v1.12 月刃轮（kind=2）：不走速度积分/撞墙/砸桶，每帧定位到玩家身边环绕点；
@@ -12193,8 +12410,10 @@ class Game(seed: Long = System.nanoTime()) {
         // v3.17：回声分身不写入怪段（isEcho 不入档）——保存瞬间分身即消散、读档后不存在，
         // 狂暴中的魔王读档后按 echoCd 重新召（口径见 ROADMAP v3.17）；若把分身当普通
         // 魔王写进去，读档会多出一只满状态魔王，故在此处过滤。
-        sb.append(monsters.filter { !it.isEcho }.joinToString(",") { "${it.type}:${encF(it.fx)}:${encF(it.fy)}:${it.hp}:${it.roomCell}:${if (it.elite) 1 else 0}:${it.affixes}:${it.maxShieldHp}:${it.shieldHp}:${(it.sizeMul * 100).roundToInt()}:${it.summonerId}:${if (it.enraged) 1 else 0}:${when (it.type) { M_THIEF -> it.stolenGold; M_MIRROR -> it.mirrorKind; else -> 0 }}:${if (it.champion) 1 else 0}" })
+        sb.append(monsters.filter { !it.isEcho }.joinToString(",") { "${it.type}:${encF(it.fx)}:${encF(it.fy)}:${it.hp}:${it.roomCell}:${if (it.elite) 1 else 0}:${it.affixes}:${it.maxShieldHp}:${it.shieldHp}:${(it.sizeMul * 100).roundToInt()}:${it.summonerId}:${if (it.enraged) 1 else 0}:${when (it.type) { M_THIEF -> it.stolenGold; M_MIRROR -> it.mirrorKind; else -> 0 }}:${if (it.champion) 1 else 0}:${if (it.isBoss) it.bossPhase or (it.bossPattern.coerceIn(0, 2) shl 2) else 0}" })
         // ↑ v3.21 第 13 字段（尾段兼容，同第 12 字段 enraged 先例）：盗贼=赃款 stolenGold、镜像=模仿型 mirrorKind、其余恒 0；旧档 12 字段读档时该位缺省 0 天然合法
+        // ↑ v4.69 第 15 字段：Boss 阶段标记（低 2 bit 阶段 + 高位循环位，非 Boss 恒 0；
+        // 14 字段旧档缺省按血量推导、不重播预警）
         // ↑ v4.5 第 14 字段 champion（同字段数兼容：13 字段旧档缺省非冠军）；光环现算不入档
         sb.append(';')
         // v2.6（v13）：宝箱段尾加第 6 字段 minRarity（密室箱品质下限；旧档 5 字段读入默认 0）
@@ -12377,10 +12596,12 @@ class Game(seed: Long = System.nanoTime()) {
                 "${eventWeapons!!.joinToString("/") { it.encode() }}," +
                 "${eventArmor?.encode() ?: "-"},$eventArmorSlot"
             else "-,-,-1")
-        // v4.67：尾部因子段（parts[47]：因子掩码 0..511、选数≤3）——存档版本
+        // v4.67：尾部因子段（parts[47]：因子掩码 0..511、选数≤3；v4.69 加第二值
+        // 点数快照，旧档只有掩码时按当前表回算）——存档版本
         // 不升（仍 v14）：47 段旧档无此段，deserialize 缺省 0（零迁移）。
         // 厚皮进 makeMonster 复现链，解析期须借用落位（同契约段口径）。
-        sb.append(';').append(factorMask)
+        sb.append(';').append(factorMask).append(',')
+            .append(if (factorPointsSnap >= 0) factorPointsSnap else factorPointsOf(factorMask))
         // v4.68 修复轮：尾部提示段（parts[48]：空响已提示 bit0 + 地貌首踏已播报 bit1）
         // ——48 段旧档缺省 0；入档保「每层一次」读档不重播（复评缺陷修复）。
         sb.append(';').append((if (secretHintShown) 1 else 0) or (if (terrainHintShown) 2 else 0))
@@ -12432,6 +12653,7 @@ class Game(seed: Long = System.nanoTime()) {
         val oldFloorCurse = floorCurse   // v3.16：诅咒乘区同理借用（诅咒层怪物的 maxHp/atk 靠它复现），失败恢复
         val oldContract = contractId   // v3.26：契约乘区同理借用（契约局怪物的 maxHp 靠契约 id 复现），失败恢复
         val oldFactorMask = factorMask   // v4.67：因子厚皮同理借用，失败恢复
+        val oldFactorPoints = factorPointsSnap   // v4.69：点数快照同理
         val oldRunSeed = runSeed   // v4.9：周规则由 runSeed 现算，怪物解析前借用落位，失败恢复
         fun bad(): Nothing = throw IllegalArgumentException("corrupt save")
         return try {
@@ -12534,14 +12756,22 @@ class Game(seed: Long = System.nanoTime()) {
             // 未知位/选数>3/非白名单模式带因子 = 写档逻辑写不出的组合，判损坏
             // （与契约段一致性口径相同，不做 clamp 降级防奖励口径漂移）。
             var nFactorMask = 0
+            var nFactorPoints = -1   // v4.69：点数快照（-1 = 旧档无快照按表回算）
             if (parts[0] == "v14" && parts.size > 47 && parts[47].isNotEmpty()) {
-                nFactorMask = parts[47].toInt()
+                val ff = parts[47].split(",")
+                nFactorMask = ff[0].toInt()
                 if (nFactorMask < 0) bad()
                 nFactorMask = factorMaskDowngrade(nFactorMask)   // v4.68 未知位/超选降级不判损坏
                 if (nMode != MODE_STORY && nMode != MODE_ENDLESS && nMode != MODE_ABYSS &&
                     nFactorMask != 0) bad()
+                // v4.69：点数快照越界（>34 满选上限）降级回算不判损坏（前向兼容）
+                if (ff.size >= 2) {
+                    val pts = ff[1].toInt()
+                    if (pts in 0..34) nFactorPoints = pts
+                }
             }
             factorMask = nFactorMask   // 借用落位（怪物解析前；失败由 catch 恢复）
+            factorPointsSnap = nFactorPoints
             // v4.68：提示段（parts[48]，旧档缺省 0；未知位降级清掉）
             var nHintFlags = 0
             if (parts[0] == "v14" && parts.size > 48 && parts[48].isNotEmpty()) {
@@ -12780,6 +13010,19 @@ class Game(seed: Long = System.nanoTime()) {
                         if (v14 !in 0..1) bad()
                         m.champion = v14 == 1
                         if (m.champion && (!m.elite || m.isBoss)) bad()
+                    }
+                    // v4.69：第 15 字段 Boss 阶段标记（低 2 bit 阶段 + 高位循环位）——
+                    // 非法值/非 Boss 带值降级为血量推导不判损坏（前向兼容口径）；
+                    // 14 字段旧档缺省推导，读档不重播阶段预警。difficulty 已借用落位。
+                    if (m.isBoss) {
+                        val derived = bossPhaseOf(m.hp, m.maxHp, difficulty)
+                        if (f.size >= 15) {
+                            val v15 = f[14].toInt()
+                            val ph = v15 and 3; val pat = v15 shr 2
+                            if (v15 in 0..10 && ph <= 2 && pat <= 2) {
+                                m.bossPhase = ph; m.bossPattern = pat
+                            } else m.bossPhase = derived
+                        } else m.bossPhase = derived
                     }
                 }
                 // v3.18：血战重演——makeMonster 刚复现的是未加码的 maxHp/atk，此处按抉择
@@ -13330,6 +13573,7 @@ class Game(seed: Long = System.nanoTime()) {
             seededRun = nSeededRun   // v3.22：种子局标志落定（无此段的旧档恒 false）
             contractId = nContract   // v3.26：契约落定（解析期已借用同值；无契约段的旧档为默认 NONE）
             factorMask = nFactorMask   // v4.67：因子落定（47 段旧档为 0）
+            factorPointsSnap = nFactorPoints   // v4.69：点数快照落定
             secretHintShown = nHintFlags and 1 != 0   // v4.68 提示标志落定
             terrainHintShown = nHintFlags and 2 != 0
             talents.clear(); talents.addAll(nTalents)
@@ -13487,6 +13731,7 @@ class Game(seed: Long = System.nanoTime()) {
             floorCurse = oldFloorCurse   // v3.16：诅咒乘区借用恢复
             contractId = oldContract   // v3.26：契约乘区借用恢复
             factorMask = oldFactorMask   // v4.67：因子借用恢复
+            factorPointsSnap = oldFactorPoints   // v4.69：点数快照借用恢复
             runSeed = oldRunSeed   // v4.9：周规则借用恢复
             false
         }

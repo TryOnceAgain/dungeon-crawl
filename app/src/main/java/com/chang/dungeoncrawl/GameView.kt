@@ -2015,6 +2015,14 @@ class GameView(context: Context, private val game: Game) : View(context) {
                 canvas.drawCircle(px(pr.fx), py(pr.fy), tile * 0.17f, p)
                 p.color = Color.rgb(255, 205, 110)
                 canvas.drawCircle(px(pr.fx), py(pr.fy), tile * 0.09f, p)
+            } else if (pr.kind == 7) {
+                // v4.69：敌方追踪弹——品红大弹+白芯，与普通敌弹一眼区分（复评修复轮）
+                p.color = Color.argb(110, 255, 79, 216)
+                canvas.drawCircle(px(pr.fx), py(pr.fy), tile * 0.26f, p)
+                p.color = Color.rgb(255, 79, 216)
+                canvas.drawCircle(px(pr.fx), py(pr.fy), tile * 0.15f, p)
+                p.color = Color.WHITE
+                canvas.drawCircle(px(pr.fx), py(pr.fy), tile * 0.06f, p)
             } else if (pr.fromPlayer) {
                 p.color = Color.argb(90, 110, 220, 255)
                 canvas.drawCircle(px(pr.fx), py(pr.fy), tile * 0.20f, p)
@@ -3434,6 +3442,8 @@ class GameView(context: Context, private val game: Game) : View(context) {
     private var bossBarHp = 0
     private var bossBarMax = 1
     private var bossBarEnraged = false
+    private var bossBarPhase = 0     // v4.69：阶段快照（淡出期与名/血同口径）
+    private var bossBarDiff = 1      // v4.69：难度快照（刻度线按当档门槛画，清单轮 GLM）
     private var bossGoneNs = 0L
 
     /** v3.8：Boss 大血条——目标走 Game.bossForBar（连战=场上存活 Boss；其余=与玩家同房）；
@@ -3448,6 +3458,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
         if (boss != null) {
             bossBarName = boss.name
             bossBarHp = boss.hp; bossBarMax = boss.maxHp; bossBarEnraged = boss.enraged
+            bossBarPhase = game.bossPhaseNow(boss); bossBarDiff = game.difficulty
             bossGoneNs = 0L
         } else {
             if (bossBarName.isEmpty()) return
@@ -3481,6 +3492,12 @@ class GameView(context: Context, private val game: Game) : View(context) {
             tmpRect.set(bx + pad, innerT, bx + pad + (bw - pad * 2) * frac, innerB)
             canvas.drawRect(tmpRect, p)
         }
+        // v4.69：阶段刻度线（70/40%，简单档 60/30，按当档门槛动态画）
+        p.color = Color.argb(a, 255, 255, 255)
+        for (pct in Game.bossPhasePcts(bossBarDiff)) {
+            val tx = bx + pad + (bw - pad * 2) * pct / 100f
+            canvas.drawRect(tx - dens * 0.75f, innerT, tx + dens * 0.75f, innerB, p)
+        }
         p.style = Paint.Style.STROKE
         p.strokeWidth = maxOf(1.5f, dens)
         p.color = if (bossBarEnraged) Color.argb(a, 255, 120, 60) else Color.argb(a, 245, 197, 66)
@@ -3493,7 +3510,8 @@ class GameView(context: Context, private val game: Game) : View(context) {
         textPaint.color = Color.WHITE
         val oldAlign = textPaint.textAlign
         textPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText(bossBarName, bx + pad * 2, by + bh * 0.4f, textPaint)
+        canvas.drawText(bossBarName + " · " + Game.BOSS_PHASE_NAMES[bossBarPhase],
+            bx + pad * 2, by + bh * 0.4f, textPaint)   // v4.69：阶段名随血条
         textPaint.textAlign = Paint.Align.RIGHT
         canvas.drawText("$bossBarHp/$bossBarMax", bx + bw - pad * 2, by + bh * 0.4f, textPaint)
         textPaint.textAlign = oldAlign

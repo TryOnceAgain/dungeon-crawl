@@ -977,19 +977,19 @@ class MainActivity : Activity() {
                 // v4.0：远征走自己的结算——存入撤离按倍率、战死按三成（Game.expeditionPayout
                 // 唯一口径，含契约残响乘区）；仍共用同一道 run_id 防重，重复进结算不双发
                 game.isExpedition() -> game.expeditionPayout()
-                else -> Game.shardsForRun(game.floor, game.kills, game.state == Game.STATE_VICTORY, game.difficulty, game.ngLevel, game.contractId, game.weeklyRuleId(), game.factorMask)   // v4.67 因子倍率
+                else -> Game.shardsForRun(game.floor, game.kills, game.state == Game.STATE_VICTORY, game.difficulty, game.ngLevel, game.contractId, game.weeklyRuleId(), game.factorMask, game.factorPointsSnap)   // v4.67 因子倍率（v4.69 点数快照）
             }
             if (!game.isRush() && !game.isExpedition() && game.contractId in Game.CONTRACT_NAMES.indices) {
                 lastContractBonus = lastShardsEarned - Game.shardsForRun(
                     game.floor, game.kills, game.state == Game.STATE_VICTORY,
                     game.difficulty, game.ngLevel, Game.CONTRACT_NONE, game.weeklyRuleId(),
-                    game.factorMask)
+                    game.factorMask, game.factorPointsSnap)
             }
             // v4.9：脆皮周加成额 = 带规则值 − 同参数无规则值（同契约加成展示口径）
             if (game.weeklyRuleId() == Game.WEEKLY_RULE_FRAGILE) {
                 lastWeeklyBonus = lastShardsEarned - Game.shardsForRun(
                     game.floor, game.kills, game.state == Game.STATE_VICTORY,
-                    game.difficulty, game.ngLevel, game.contractId, -1, game.factorMask)
+                    game.difficulty, game.ngLevel, game.contractId, -1, game.factorMask, game.factorPointsSnap)
             }
             // v4.67：因子加成额 = 带因子值 - 同参数无因子值（同源现算；
             // 远征走 payout 差额、连战恒无因子为 0）
@@ -5500,7 +5500,7 @@ class MainActivity : Activity() {
         val unbanked = game.expShards
         // 预览用撤离公式直算：此刻 expWithdrawn 尚未置位，expeditionPayout() 会按
         // 「未撤离=战死口径」给三成数——那是结算收口专用，预览不能用它
-        val payoutNow = Game.expeditionWithdrawOf(unbanked, game.expTier, game.contractId, game.factorMask)   // v4.67 含因子倍率预览
+        val payoutNow = Game.expeditionWithdrawOf(unbanked, game.expTier, game.contractId, game.factorMask, game.factorPointsSnap)   // v4.67 含因子倍率预览（v4.69 点数快照）
         val nextTier = game.expTier + 1
         val dialogRef = arrayOfNulls<Dialog>(1)
         var done = false
