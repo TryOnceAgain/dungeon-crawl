@@ -1404,10 +1404,14 @@ class Game(seed: Long = System.nanoTime()) {
         const val ACH_ABYSS_FIRST = 24   // v4.0：初入深渊——完成第一趟深渊远征（存入撤离或战死结算均算，判定点在 recordRunEnd 远征分支）
         const val ACH_ABYSS_DEEP = 25    // v4.0：深潜者——深渊远征单趟到达第 30 层（里程碑档 50 残响，同判定点）
         const val ACH_NPC_ALL6 = 26     // v4.63：故人满座——与六位 NPC 全部相遇（旧「四海故交」保留不回收，新成就另立）
+        const val ACH_GACHA10 = 27      // v4.71：扭蛋狂热——单局扭蛋累计 10 抽（结算点判定，走 gachaPulls 整局计数）
+        const val ACH_MERC_CROSS = 28   // v4.71：佣兵同袍——携存活雇佣兵跨入下一层并完成该局（mercCrossed 标记+结算判定）
+        const val ACH_FACTOR3 = 29      // v4.71：因子驾驭者——带满 3 个因子到达第 10 层或通关（结算点判定）
         val ACH_NAMES = arrayOf("初入地牢", "深入十层", "直面魔王", "霍恩回家", "老兵",
             "无尽行者", "深渊漫步", "试炼者", "试炼大师", "每日三连",
             "千人斩", "富甲一方", "全副武装", "四面手", "成长之路", "铁壁", "连战者", "命运之轮", "博学者",
-            "轮回者", "不朽", "进化者", "契约者", "四海故交", "初入深渊", "深潜者", "故人满座")
+            "轮回者", "不朽", "进化者", "契约者", "四海故交", "初入深渊", "深潜者", "故人满座",
+            "扭蛋狂热", "佣兵同袍", "因子驾驭者")
         val ACH_DESC = arrayOf("完成第 1 局", "任意一局到达第 10 层", "任意一局到达第 20 层",
             "主线通关 1 次", "主线累计通关 3 次", "无尽模式到达第 30 层", "无尽模式到达第 50 层",
             "完成 1 层试炼层", "累计完成 5 层试炼层", "每日挑战连续通关 3 天",
@@ -1415,13 +1419,16 @@ class Game(seed: Long = System.nanoTime()) {
             "用全部角色各完成 1 局", "局外成长任意一系满级，或六系总等级 ≥15",
             "四个防具槽位全部穿戴", "Boss 连战单局击杀 3 只 Boss",
             "累计使用事件房 10 次（祭坛献祭 / 泉水取用各 1 次，赌徒每注 1 次）",
-            "怪物图鉴集满（遭遇全部 11 种怪物）",
+            "怪物图鉴集满（遭遇全部 16 种怪物）",
             "在 NG+1 通关主线", "在 NG+3 通关主线", "在铁匠处进化任意一把武器（改装装满后 400 金币）",
             "签下一份挑战契约并完成该局（主线/无尽开局可选）",
             "与铁匠崔三娘、前辈罗安、小妖精咪噜、守望者岑望四位故人全部相遇",
             "完成第一趟深渊远征（存入撤离或战死带回）",
             "深渊远征单趟到达第 30 层",
-            "与铁匠崔三娘、前辈罗安、小妖精咪噜、守望者岑望、药剂师白芷、说书人陆九章六位故人全部相遇")
+            "与铁匠崔三娘、前辈罗安、小妖精咪噜、守望者岑望、药剂师白芷、说书人陆九章六位故人全部相遇",
+            "单局在神秘商人处扭蛋累计 10 抽（v4.71 起计，结算时判定）",
+            "雇佣一名雇佣兵，带他活着跨入下一层并完成该局（v4.71 起计，跨层后阵亡仍计）",
+            "开局带满 3 个因子，到达第 10 层或通关（v4.71 起计，结算时判定）")
 
         // ---- v3.11：武器进化（吸血鬼幸存者式合成进化——满改装武器在铁匠处质变）----
         // 条件：当前手持武器改装槽装满（普通 1 槽 / 传说 2 槽）且未进化；费用 EVO_PRICE 金币，
@@ -1491,6 +1498,46 @@ class Game(seed: Long = System.nanoTime()) {
             ACH_ENDLESS50, ACH_KILLS1000, ACH_CODEX, ACH_NG3, ACH_ABYSS_DEEP)
         fun achReward(id: Int): Int =
             if (id in ACH_REWARD_MILESTONES) ACH_REWARD_MILESTONE else ACH_REWARD_NORMAL
+
+        // ---- v4.71：成就称号墙（称号纯展示零数值——评审团清单轮共识：带数值会
+        // 变成必刷增益、与成就残响奖励双重发放；解锁现读成就状态，不另存不发奖，
+        // 完全不碰 ach_reward_mask。佩戴 id 存 prefs title_worn，非法/未解锁降级无称号）----
+        const val TITLE_TIER_NAMES = "铜,银,金,传说"
+        val TITLE_TIER_LABEL = arrayOf("铜", "银", "金", "传说")
+        /** 称号表：名称 / 档位(0铜1银2金3传说) / 绑定成就 id（-1 = 总量称号）/ 总量门槛。 */
+        val TITLE_NAMES = arrayOf("新晋冒险者", "磨砺者", "勤行者", "试炼学徒",
+            "逐层勇者", "屠戮者", "聚金客", "守御者",
+            "讨伐者", "试炼宗师", "武装大师", "深渊探者",
+            "不朽之身", "深渊行者", "小有成就", "功勋卓著", "全能传奇")
+        val TITLE_TIER = intArrayOf(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 0, 2, 3)
+        val TITLE_ACH = intArrayOf(ACH_FIRST_RUN, ACH_GROWTH, ACH_DAILY3, ACH_TRIAL1,
+            ACH_FLOOR10, ACH_KILLS1000, ACH_RICH, ACH_IRONWALL,
+            ACH_FLOOR20, ACH_TRIAL5, ACH_FULLMOD, ACH_ABYSS_DEEP,
+            ACH_NG3, ACH_ENDLESS50, -1, -1, -1)
+        val TITLE_NEED_COUNT = intArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 20, 30)
+        /** 成就分类（下标 = 成就 id）：0 征程 / 1 战斗 / 2 收集 / 3 挑战。 */
+        val ACH_CAT_NAMES = arrayOf("征程", "战斗", "收集", "挑战")
+        val ACH_CAT = intArrayOf(
+            0, 0, 0, 0, 0, 3, 3, 3, 3, 3,   // 0-9
+            1, 2, 2, 2, 2, 1, 1, 3, 2, 3,   // 10-19
+            3, 2, 3, 2, 0, 0, 2, 2, 1, 3)   // 20-29
+        /** 称号是否解锁：achMask = 已解锁成就位掩码（bit i = 成就 i），achCount = 已解锁总数。纯函数供 JVM 直测。 */
+        fun titleUnlocked(titleId: Int, achMask: Int, achCount: Int): Boolean {
+            if (titleId !in TITLE_NAMES.indices) return false
+            val ach = TITLE_ACH[titleId]
+            return if (ach >= 0) achMask and (1 shl ach) != 0
+            else achCount >= TITLE_NEED_COUNT[titleId]
+        }
+        /** 佩戴校验：非法 id / 未解锁一律降级为 -1（无称号），不判存档损坏。 */
+        fun wornTitleValid(worn: Int, achMask: Int, achCount: Int): Int =
+            if (titleUnlocked(worn, achMask, achCount)) worn else -1
+        /** 称号来源文案（墙面展示）：绑定成就名或总量门槛。 */
+        fun titleSourceText(titleId: Int): String {
+            if (titleId !in TITLE_NAMES.indices) return ""
+            val ach = TITLE_ACH[titleId]
+            return if (ach >= 0) "成就「${ACH_NAMES[ach]}」"
+            else "累计解锁 ${TITLE_NEED_COUNT[titleId]} 个成就"
+        }
 
         // ---- v3.20：伤害飘字分档（纯表现分档，绝不参与伤害结算）----
         // 按单次实际伤害占目标最大生命的比例分：<25% 普通 / ≥25% 重击 / 暴击单列一档。
@@ -3075,6 +3122,9 @@ class Game(seed: Long = System.nanoTime()) {
         // v4.64：发射瞬间来源武器快照（快切不改在途子弹）：类型/进化/屠戮乘区/吸血率。
         // srcType=-1 = 无来源（敌弹/宠物/炮台），命中结算只读快照不读当前武器。
         var srcType = -1; var srcEvolved = 0; var srcSlayerMul = 1f; var srcLeechRate = 0f
+        // v4.71：雇佣兵弹发射瞬间职业快照（kind=8 时 0剑/1弓/2法，其余 -1）——
+        // 溅射判定读快照不读当前 mercKind，弹飞行中换佣兵/解雇不串味（v4.70 diff 审查 P1）
+        var mercKindSnap = -1
         val hitIds = HashSet<Int>()
     }
 
@@ -3422,6 +3472,7 @@ class Game(seed: Long = System.nanoTime()) {
     var gachaPulls = 0 // 本局扭蛋总抽数（结算/观察用）
     var merc: Monster? = null
     var mercKind = -1 // 0 剑士 / 1 弓手 / 2 法师，-1 = 未雇佣
+    var mercCrossed = false // v4.71：本局雇佣兵曾活着跨入下一层（成就「佣兵同袍」判定，入 parts[49] 第 7 值）
     var mercHp = 0; var mercMaxHp = 0
     var mercDmg = 0 // 单次命中伤害快照
     private var mercAtkCd = 0f
@@ -4498,7 +4549,7 @@ class Game(seed: Long = System.nanoTime()) {
         // v4.0：远征状态整局重置（未存残响/倍率档/抉择落定层/撤离标志全归零）
         expShards = 0; expTier = 0; expLastChoiceFloor = 0; expWithdrawn = false
         bonusShards = 0 // v4.14：献祭残响加发整局重置
-        gachaPity = 0; gachaPulls = 0 // v4.70：扭蛋保底整局重置
+        gachaPity = 0; gachaPulls = 0; mercCrossed = false // v4.70：扭蛋保底整局重置；v4.71 佣兵跨层标记同重置
         dismissMerc() // v4.70：雇佣兵不跨局
         // v1.15：改装件背包与吸血池整局重置（武器已换回初始手枪、空槽）
         modBag.fill(0)
@@ -10028,7 +10079,7 @@ class Game(seed: Long = System.nanoTime()) {
                     else if (p.kind == 6) damageMonster(hit, p.dmg, angle, 1.0f, 0, -1, 0, fromTalent = true, src = SRC_SKILL) // v4.15：炮台弹归技能（不记武器熟练）
                     else if (p.kind == 8) { // v4.70：雇佣兵弹归盟友；法师弹命中溅射半径内其余怪（半伤）
                     damageMonster(hit, p.dmg, angle, 1.0f, 0, -1, 0, fromTalent = true, src = SRC_ALLY)
-                    if (mercKind == 2) {
+                    if (p.mercKindSnap == 2) {
                     val splash = monsters.filter { it!== hit && it.roomCell == playerCell() &&
                     it.hp > 0 && hypot(it.fx - hit.fx, it.fy - hit.fy) <= MERC_MAGE_RADIUS}
                     for (sm in splash) damageMonster(sm, max(1, p.dmg / 2),
@@ -10384,6 +10435,7 @@ class Game(seed: Long = System.nanoTime()) {
             if (real > 0) say("宁静之地：下楼的路上喘了口气，恢复 $real 点生命。")
         }
         trialNext = nextIsTrial
+        if (mercAlive()) mercCrossed = true // v4.71：携存活雇佣兵下楼（成就「佣兵同袍」）
         floor++
         generateFloor()
         floorChanged = true
@@ -10908,7 +10960,7 @@ damageMonster(t, mercHitDamage(), a.faceAngle, 1.5f, fromTalent = true, src = SR
 } else {
 projectiles.add(Projectile(a.fx, a.fy - 0.15f,
 cos(a.faceAngle) * 8f, sin(a.faceAngle) * 8f,
-mercHitDamage(), true, life = 0.9f, kind = 8))
+mercHitDamage(), true, life = 0.9f, kind = 8).also { it.mercKindSnap = mercKind })
 sfx("shoot")
 }
 }
@@ -10931,8 +10983,30 @@ chaseMove(a, dx / dist, dy / dist, playerSpeed(), dt)
 private fun gachaWeapon(): Weapon {
 var w = rollWeapon(rng = rnd); var guard = 0
 while (w.rarity > GACHA_RARITY_CAP && guard++ < 24) w = rollWeapon(rng = rnd)
-if (w.rarity > GACHA_RARITY_CAP) { w.rarity = GACHA_RARITY_CAP; w.split = false; w.durability = w.durabilityMax()}
+if (w.rarity > GACHA_RARITY_CAP) w = clampWeaponToRarity(w, GACHA_RARITY_CAP)
 return w
+}
+
+/**
+ * v4.71：武器品质钳制整件重构（v4.70 diff 审查 P1：旧兜底只改 rarity 标签，
+ * power/暴击/攻速/词条仍是史诗传说数值，等于白送高品质）。按 rollWeapon 的
+ * 稀有档公式重算 power（powerBase 以 effFloor 现算、rng 补 0..3 浮动走战斗流），
+ * 副属性按稀有档（1 条）重掷、词条按稀有档必带一条重掷、split 清除、耐久回满。
+ * 类型保留（玩家看到的还是那把武器，只是成色降到稀有）。internal 供 JVM 直测。
+ */
+internal fun clampWeaponToRarity(w: Weapon, cap: Int): Weapon {
+val powerBase = 5 + effFloor() * 2 + rnd.nextInt(0, 4)
+val power = (powerBase * RARITY_MUL[cap]).roundToInt() + cap * 2
+var crit = 0; var rateMul = 1f; var energyMul = 1f
+when (rnd.nextInt(3)) {
+0 -> crit = 12 + rnd.nextInt(7)
+1 -> rateMul = 1.15f
+else -> energyMul = 0.8f
+}
+val out = Weapon(w.type, cap, power, crit, rateMul, energyMul, false)
+out.affix = rnd.nextInt(WAFF_NAMES.size)
+out.durability = out.durabilityMax()
+return out
 }
 private fun gachaArmor(): ArmorPiece {
 var ap = rollArmor(rng = rnd); var guard = 0
@@ -10940,7 +11014,9 @@ while (ap.rarity > GACHA_RARITY_CAP && guard++ < 24) ap = rollArmor(rng = rnd)
 if (ap.rarity > GACHA_RARITY_CAP) {
 ap.rarity = GACHA_RARITY_CAP
 ap.def = armorPieceDef(ap.slot, ap.rarity, effFloor())
+ap.genFloor = effFloor()
 rollArmorAffixes(ap, rnd)
+ap.setId = rnd.nextInt(SET_NAMES.size) // v4.71：套装按稀有档必带重掷，整件口径统一
 }
 return ap
 }
@@ -12884,7 +12960,7 @@ return "$name 已离队。"
         // ——49 段旧档缺省 pity=0/无佣兵（零迁移）；位置不入档，读档瞬移回玩家身边。
         sb.append(';').append("$gachaPity,$gachaPulls,${if (mercAlive()) mercKind else -1}," +
         "${if (mercAlive()) mercHp else 0},${if (mercAlive()) mercMaxHp else 0}," +
-        "${if (mercAlive()) mercDmg else 0}")
+        "${if (mercAlive()) mercDmg else 0},${if (mercCrossed) 1 else 0}")
         return sb.toString()
     }
 
@@ -13061,7 +13137,7 @@ return "$name 已离队。"
             }
             // v4.70：扭蛋/雇佣兵段（parts[49]，旧档缺省 pity=0/无佣兵；非法值降级清掉
             // 不判整档损坏——外观/服务段 fail-open 同手动图钉口径，防前向兼容误杀）
-            var nGachaPity = 0; var nGachaPulls = 0
+            var nGachaPity = 0; var nGachaPulls = 0; var nMercCrossed = false
             var nMercKind = -1; var nMercHp = 0; var nMercMaxHp = 0; var nMercDmg = 0
             if (parts[0] == "v14" && parts.size > 49 && parts[49].isNotEmpty()) {
             val gf = parts[49].split(",").map { it.toIntOrNull()?: -999}
@@ -13072,6 +13148,7 @@ return "$name 已离队。"
             gf[4] in gf[3]..99999 && gf[5] in 1..99999) {
             nMercKind = gf[2]; nMercHp = gf[3]; nMercMaxHp = gf[4]; nMercDmg = gf[5]
             }
+            if (gf.size >= 7) nMercCrossed = gf[6] == 1 // v4.71 第 7 值，非法降级 false
             }
             }
             // v3.27：守望者段（v14 尾部 parts[34]：岑望初见标记,相遇次数）——纯对话状态、
@@ -13872,7 +13949,7 @@ return "$name 已离队。"
             secretHintShown = nHintFlags and 1!= 0 // v4.68 提示标志落定
             terrainHintShown = nHintFlags and 2!= 0
             // v4.70：扭蛋/雇佣兵落定（位置瞬移回玩家身边，updateMerc 超距回收同口径）
-            gachaPity = nGachaPity; gachaPulls = nGachaPulls
+            gachaPity = nGachaPity; gachaPulls = nGachaPulls; mercCrossed = nMercCrossed
             dismissMerc()
             if (nMercKind in MERC_NAMES.indices) {
             mercKind = nMercKind; mercHp = nMercHp; mercMaxHp = nMercMaxHp; mercDmg = nMercDmg

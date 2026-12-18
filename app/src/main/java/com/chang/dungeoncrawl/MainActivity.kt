@@ -672,6 +672,48 @@ class MainActivity : Activity() {
     /** 成就解锁日期（未解锁 = null）。键 ach_<id> 存 yyyy-MM-dd 日期串，存在即已解锁。 */
     private fun achDate(id: Int): String? = prefs.getString("ach_$id", null)
 
+    // ---------------- v4.71 称号（纯展示零数值，解锁现读成就状态） ----------------
+    /** 已解锁成就位掩码（bit i = 成就 i 已解锁），称号判定与墙面共用。 */
+    private fun achMask(): Int {
+        var m = 0
+        for (id in Game.ACH_NAMES.indices) if (achDate(id) != null) m = m or (1 shl id)
+        return m
+    }
+    private fun achCount(): Int = Game.ACH_NAMES.indices.count { achDate(it) != null }
+    /** 当前佩戴称号 id（-1 = 无）。prefs title_worn 非法/未解锁静默降级并回写，不判损坏。 */
+    private var titleDegradeNotified = false // v4.71 复评修复：降级轻提示每进程只弹一次
+    private fun wornTitle(): Int {
+        val raw = prefs.getInt("title_worn", -1)
+        val valid = Game.wornTitleValid(raw, achMask(), achCount())
+        if (valid != raw) {
+            prefs.edit().putInt("title_worn", valid).apply()
+            if (raw >= 0 && !titleDegradeNotified) {
+                titleDegradeNotified = true
+                Toast.makeText(this, "佩戴的称号未解锁，已自动卸下", Toast.LENGTH_SHORT).show()
+            }
+        }
+        return valid
+    }
+    /** 佩戴/卸下称号（再点佩戴中 = 卸下）；未解锁称号拒绝佩戴。返回是否成功。 */
+    private fun wearTitle(titleId: Int): Boolean {
+        if (titleId == wornTitle()) {
+            prefs.edit().putInt("title_worn", -1).apply(); return true
+        }
+        if (!Game.titleUnlocked(titleId, achMask(), achCount())) return false
+        prefs.edit().putInt("title_worn", titleId).apply(); return true
+    }
+    /** 展示位文案：「◆◆◆ 称号名」（档位菱形数+名，色弱友好不只靠配色）；无称号返回 null（展示位留空）。 */
+    private fun wornTitleText(): String? {
+        val t = wornTitle(); if (t < 0) return null
+        return "${"◆".repeat(Game.TITLE_TIER[t] + 1)} ${Game.TITLE_NAMES[t]}"
+    }
+    private fun titleTierColor(tier: Int): Int = when (tier) {
+        0 -> android.graphics.Color.rgb(198, 140, 96)   // 铜
+        1 -> android.graphics.Color.rgb(196, 202, 212)  // 银
+        2 -> UiKit.gold                                  // 金
+        else -> android.graphics.Color.rgb(232, 160, 255) // 传说紫
+    }
+
     /**
      * 解锁成就（已解锁则什么都不做、返回 false，每项一生只播报一次）。
      * announce=true 立即 Toast（局内事件/面板操作触发）；结算路径传 false，
@@ -1028,6 +1070,11 @@ class MainActivity : Activity() {
             settleAch(Game.ACH_FIRST_RUN)
             // v3.26：契约者——签下任意契约并完成该局（契约只存在于主线/无尽，通用块判定即可）
             if (game.contractId in Game.CONTRACT_NAMES.indices) settleAch(Game.ACH_CONTRACT)
+            // v4.71：新三成就（自本版起计、旧行为不回溯；判定全走本局整局量）
+            if (game.gachaPulls >= 10) settleAch(Game.ACH_GACHA10)
+            if (game.mercCrossed) settleAch(Game.ACH_MERC_CROSS)
+            if (Integer.bitCount(game.factorMask) >= 3 &&
+                (game.floor >= 10 || game.state == Game.STATE_VICTORY)) settleAch(Game.ACH_FACTOR3)
             if (game.floor >= 10) settleAch(Game.ACH_FLOOR10)
             if (game.floor >= 20) settleAch(Game.ACH_FLOOR20)
             val killsTotal = prefs.getInt("ach_kills_total", 0) + game.kills
@@ -2224,7 +2271,7 @@ class MainActivity : Activity() {
         return if (d == Game.DIFF_NORMAL) prefs.getInt(key, 0) else 0
     }
 
-    private fun updateBestView() {
+    private fun updateBestViewInner() {
         // v2.2：每日挑战纪录行——今日最佳（层/击杀/是否通关）+ 连续通关天数 + 累计通关
         if (selectedMode == Game.MODE_DAILY) {
             val key = todayKey()
@@ -2308,6 +2355,13 @@ class MainActivity : Activity() {
         } else {
             "七角色 · 天赋构筑 · 14 种武器 5 档稀有度 · 通关 20 层 Boss 吧！"
         }
+    }
+
+    /** v4.71：纪录行 + 当前称号行（无称号不加行，防布局抖动）。 */
+    private fun updateBestView() {
+        updateBestViewInner()
+        val t = wornTitleText()
+        if (t != null) bestView.text = bestView.text.toString() + "\n称号：$t"
     }
 
     private fun refreshDiffUi() {
@@ -3766,8 +3820,10 @@ class MainActivity : Activity() {
             val ag = Game.ACH_NAMES.indices.count { achDate(it) != null }
             val dp2 = maxOf(prefs.getInt("rec_deepest", 0),
                 prefs.getInt("endless_deepest", 0), prefs.getInt("abyss_deepest", 0))
+            val tt = wornTitleText()
             return "残响 ${Game.fmtNum(metaShards())} · 六系天赋 $ms/$metaMax 级\n" +
-                "图鉴 $cg/$ct（$cp%）· 成就 $ag/${Game.ACH_NAMES.size} · 最深纪录 $dp2 层"
+                "图鉴 $cg/$ct（$cp%）· 成就 $ag/${Game.ACH_NAMES.size} · 最深纪录 $dp2 层" +
+                (if (tt != null) "\n称号：$tt" else "")
         }
         val fireTv = body(fireText(), UiKit.textMain, bold = true)
         fireCard.addView(fireTv)
@@ -4161,55 +4217,183 @@ class MainActivity : Activity() {
         d.show()
     }
 
-    // ---------------- v2.5 成就墙面板 ----------------
+    // ---------------- v2.5 成就墙面板（v4.71 称号墙升级） ----------------
 
     /**
-     * 成就墙：开始画面入口。顶部进度「已解锁 N/15」，每项一行块——名称 + 条件说明 +
-     * 状态（已解锁显解锁日期、未解锁显达成条件与累计进度提示）。15 项放不下一屏，内容套 ScrollView。
+     * v4.71 成就称号墙：顶部总进度条 + 当前称号；分类筛选行（全部/征程/战斗/收集/
+     * 挑战/称号，热区 ≥48dp）；成就卡显状态/日期/条件/奖励残响/绑定称号徽记，
+     * 累计型未解锁显数字进度（现读 prefs，无键不伪造）；称号页点已解锁称号卡佩戴
+     * （再点卸下），未解锁显来源。称号纯展示零数值（评审团清单轮 4/5 共识）。
      */
     private fun openAchPanel() {
         if (!canShowDialog()) return
         val panel = dialogPanel()
-        val unlockedCount = Game.ACH_NAMES.indices.count { achDate(it) != null }
-        panel.addView(dialogTitle("🏆 成就（已解锁 $unlockedCount/${Game.ACH_NAMES.size}）"))
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        // 累计型成就的进度提示（未解锁时显示，帮玩家知道差多少）
-        fun progressHint(id: Int): String? = when (id) {
-            Game.ACH_VETERAN -> "已累计通关 ${achWinsTotal()} 次"
-            Game.ACH_TRIAL1, Game.ACH_TRIAL5 -> "已完成试炼层 ${prefs.getInt("ach_trials_total", 0)} 层"
-            Game.ACH_KILLS1000 -> "已累计击杀 ${prefs.getInt("ach_kills_total", 0)}"
-            Game.ACH_FATE_WHEEL -> "已使用事件房 ${prefs.getInt("ach_events_total", 0)} 次"
-            Game.ACH_NG1, Game.ACH_NG3 -> "已解锁周目 NG+${ngMaxUnlocked()}（通关当前周目解锁下一档）"
-            Game.ACH_ALLCHAR -> {
-                val chars = prefs.getInt("ach_chars", 0)
-                val done = Game.CHAR_NAMES.indices.filter { chars and (1 shl it) != 0 }
-                    .joinToString("、") { Game.CHAR_NAMES[it] }
-                if (done.isEmpty()) null else "已完成：$done"
-            }
+        val mask = achMask(); val unlockedCount = achCount()
+        panel.addView(dialogTitle("🏆 成就称号墙（$unlockedCount/${Game.ACH_NAMES.size}）"))
+        // 顶部总进度条 + 当前称号行
+        panel.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(2))
+            addView(UiKit.progressBar(this@MainActivity,
+                if (Game.ACH_NAMES.isEmpty()) 0f
+                else unlockedCount.toFloat() / Game.ACH_NAMES.size).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(7), 1f)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = " 已解锁 $unlockedCount/${Game.ACH_NAMES.size}"
+                textSize = UiKit.textSmall
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.gold)
+            })
+        })
+        val wornTv = TextView(this).apply {
+            textSize = UiKit.textBody
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        fun refreshWorn() {
+            val t = wornTitle()
+            wornTv.text = if (t >= 0) "当前称号：${wornTitleText()}（${Game.TITLE_TIER_LABEL[Game.TITLE_TIER[t]]}）"
+                else "当前称号：无（在「称号」页佩戴已解锁称号）"
+            wornTv.setTextColor(if (t >= 0) titleTierColor(Game.TITLE_TIER[t]) else UiKit.textWeak)
+        }
+        refreshWorn()
+        panel.addView(wornTv)
+        // 分类筛选行：-1 全部 / 0..3 分类 / 4 称号
+        val tabLabels = arrayOf("全部", "征程", "战斗", "收集", "挑战", "称号")
+        var curTab = -1
+        val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabViews = ArrayList<TextView>()
+        fun progressOf(id: Int): Pair<Int, Int>? = when (id) {
+            Game.ACH_VETERAN -> achWinsTotal() to 3
+            Game.ACH_TRIAL1 -> prefs.getInt("ach_trials_total", 0) to 1
+            Game.ACH_TRIAL5 -> prefs.getInt("ach_trials_total", 0) to 5
+            Game.ACH_KILLS1000 -> prefs.getInt("ach_kills_total", 0) to 1000
+            Game.ACH_FATE_WHEEL -> prefs.getInt("ach_events_total", 0) to 10
+            Game.ACH_ALLCHAR -> Integer.bitCount(prefs.getInt("ach_chars", 0)) to Game.CHAR_NAMES.size
+            Game.ACH_CODEX -> codexCount(CODEX_MON_KEY, Game.MON_NAMES.size) to Game.MON_NAMES.size
+            Game.ACH_NPC_ALL -> listOf("smith", "veteran", "imp", "watcher")
+                .count { prefs.getBoolean("npc_met_$it", false) } to 4
+            Game.ACH_NPC_ALL6 -> listOf("smith", "veteran", "imp", "watcher", "herbalist", "storyteller")
+                .count { prefs.getBoolean("npc_met_$it", false) } to 6
+            Game.ACH_GROWTH -> metaLevels().sum() to 15
+            Game.ACH_GACHA10 -> game.gachaPulls to 10
+            Game.ACH_MERC_CROSS -> (if (game.mercCrossed) 1 else 0) to 1
+            Game.ACH_FACTOR3 -> Integer.bitCount(game.factorMask) to 3
             else -> null
         }
-        for (id in Game.ACH_NAMES.indices) {
-            val date = achDate(id)
-            val unlocked = date != null
+        fun achCard(id: Int): LinearLayout {
+            val date = achDate(id); val unlocked = date != null
             val card = UiKit.listCard(this,
                 accent = if (unlocked) UiKit.gold else null, disabled = !unlocked)
+            val titleId = Game.TITLE_ACH.indexOf(id)
             card.addView(TextView(this).apply {
                 text = "${if (unlocked) "✔" else "🔒"} ${Game.ACH_NAMES[id]}" +
-                    if (unlocked) " · $date 解锁" else ""
+                    " · ${Game.ACH_CAT_NAMES[Game.ACH_CAT[id]]}" +
+                    (if (titleId >= 0) " · 称号「${Game.TITLE_NAMES[titleId]}」" else "") +
+                    if (unlocked) " · $date 解锁" else " · 奖励 ${Game.achReward(id)} 残响"
                 textSize = UiKit.textBody
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(if (unlocked) UiKit.gold else UiKit.textWeak)
             })
             card.addView(TextView(this).apply {
-                val hint = if (!unlocked) progressHint(id) else null
-                text = Game.ACH_DESC[id] + if (hint != null) "（$hint）" else ""
+                val prog = if (!unlocked) progressOf(id) else null
+                text = Game.ACH_DESC[id] +
+                    if (prog != null) "（进度 ${minOf(prog.first, prog.second)}/${prog.second}）" else ""
                 textSize = UiKit.textSmall
                 setTextColor(if (unlocked) UiKit.textSub else UiKit.textWeak)
                 setPadding(0, dp(2), 0, 0)
             })
-            list.addView(card)
+            if (!unlocked) progressOf(id)?.let { (cur, tgt) ->
+                if (tgt > 0) card.addView(UiKit.progressBar(this@MainActivity,
+                    (cur.toFloat() / tgt).coerceIn(0f, 1f)).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(5)).apply { topMargin = dp(4) }
+                })
+            }
+            return card
         }
-        panel.addView(UiKit.listScroll(this, list))
+        fun renderList() {
+            listBox.removeAllViews()
+            if (curTab == 4) {
+                // 称号页：点已解锁卡佩戴/卸下（整卡热区，minHeight 48dp）
+                for (tid in Game.TITLE_NAMES.indices) {
+                    val unlocked = Game.titleUnlocked(tid, mask, unlockedCount)
+                    val wearing = wornTitle() == tid
+                    val card = UiKit.listCard(this,
+                        accent = if (wearing) UiKit.gold else if (unlocked) titleTierColor(Game.TITLE_TIER[tid]) else null,
+                        selected = wearing, disabled = !unlocked)
+                    card.minimumHeight = dp(48)
+                    card.addView(TextView(this).apply {
+                        text = "${"◆".repeat(Game.TITLE_TIER[tid] + 1)} ${Game.TITLE_NAMES[tid]}" +
+                            "（${Game.TITLE_TIER_LABEL[Game.TITLE_TIER[tid]]}）" +
+                            when { wearing -> " · 佩戴中 ✔（再点卸下）"
+                                unlocked -> " · 点按佩戴"
+                                else -> " · 🔒 未解锁" }
+                        textSize = UiKit.textBody
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(if (unlocked) titleTierColor(Game.TITLE_TIER[tid]) else UiKit.textWeak)
+                    })
+                    card.addView(TextView(this).apply {
+                        text = "来源：${Game.titleSourceText(tid)} · 纯展示，无数值加成"
+                        textSize = UiKit.textSmall
+                        setTextColor(if (unlocked) UiKit.textSub else UiKit.textWeak)
+                        setPadding(0, dp(2), 0, 0)
+                    })
+                    if (unlocked) {
+                        card.isClickable = true; card.isFocusable = true
+                        card.setOnClickListener {
+                            if (wearTitle(tid)) {
+                                Sfx.play("click"); refreshWorn(); renderList()
+                                Toast.makeText(this,
+                                    if (wornTitle() == tid) "已佩戴称号「${Game.TITLE_NAMES[tid]}」"
+                                    else "已卸下称号", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    listBox.addView(card)
+                }
+            } else {
+                for (id in Game.ACH_NAMES.indices) {
+                    if (curTab >= 0 && Game.ACH_CAT[id] != curTab) continue
+                    listBox.addView(achCard(id))
+                }
+            }
+        }
+        fun renderTabs() {
+            for (i in tabViews.indices) {
+                val sel = (i - 1) == curTab || (i == 5 && curTab == 4)
+                tabViews[i].background = UiKit.cardBg(this, sel)
+                tabViews[i].setTextColor(if (sel) UiKit.gold else UiKit.textMain)
+                tabViews[i].typeface = if (sel) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            }
+        }
+        val tabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        for (i in tabLabels.indices) {
+            val tv = TextView(this).apply {
+                text = tabLabels[i]
+                textSize = UiKit.textBody
+                gravity = Gravity.CENTER
+                minHeight = dp(48)
+                setPadding(dp(2), dp(10), dp(2), dp(10))
+                layoutParams = LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    .apply { if (i > 0) leftMargin = dp(4) }
+                isClickable = true; isFocusable = true
+                setOnClickListener {
+                    curTab = if (i == 0) -1 else if (i == 5) 4 else i - 1
+                    Sfx.play("click"); renderTabs(); renderList()
+                }
+            }
+            tabViews.add(tv); tabRow.addView(tv)
+        }
+        panel.addView(tabRow)
+        panel.addView(UiKit.listScroll(this, listBox))
+        renderTabs(); renderList()
         val dialogRef = arrayOfNulls<Dialog>(1)
         panel.addView(dialogJellyButton("完成", primary = true) { dialogRef[0]?.dismiss() })
         val d = panelDialog(panel)
@@ -6042,6 +6226,7 @@ class MainActivity : Activity() {
             notes += game.factorSummary() +
                 if (lastFactorBonus > 0) " · 因子加成 +$lastFactorBonus 残响" else ""
         }
+        wornTitleText()?.let { notes += "称号：$it" } // v4.71 结算展示位
         section("本局记事", notes)
 
         // 战斗构成：总输出/承伤/最高单次 + 伤害来源占比
