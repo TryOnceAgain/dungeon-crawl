@@ -56,7 +56,7 @@ class Weapon(var type: Int, var rarity: Int, var power: Int,
         (power * Game.WP_DMG_MUL[type] * (1f + (level - 1) * Game.LEVEL_DMG_RATE)).roundToInt()
     fun describe(level: Int): String {
         val sb = StringBuilder()
-        sb.append(displayName()).append("（伤害 ~").append(approxDamage(level))
+        sb.append(displayName()).append("（基础伤害 ~").append(approxDamage(level))   // v4.66：卡面为基础口径，HUD/当前武器为结算口径 displayDamage
         if (type == Game.WP_LASER) sb.append("/跳")
         sb.append("）")
         when (type) {
@@ -2117,7 +2117,22 @@ class Game(seed: Long = System.nanoTime()) {
         fun draftRerollPrice(count: Int): Int = DRAFT_REROLL_BASE + DRAFT_REROLL_STEP * count
         // ---- v4.3：副武器快速切换（学死亡细胞双武器）----
         /** 快切冷却（秒）：切换瞬间起算，局内时间（暂停不计，与翻滚 CD 同口径）。 */
-        const val SUB_SWAP_CD = 1.0f
+        const val SUB_SWAP_CD = 0.85f   // v4.66：1.0→0.85（-15%，双持轮换披露）
+        // ---- v4.66：双持轮换「切入一击」+ 近战挡弹幕（元气骑士借鉴批，评审团清单轮 A+C2）----
+        /** 切入一击窗口（秒）：快切后此窗口内首个攻击动作伤害 ×SWAP_STRIKE_MUL，只吃一次。 */
+        const val SWAP_STRIKE_WINDOW = 2.0f
+        /** 切入一击伤害乘区（+12%，单项披露；与切清攻击间隔叠加为操作收益非常驻）。 */
+        const val SWAP_STRIKE_MUL = 1.12f
+        /** 切入一击内冷却（秒，MiMo 清单轮防旋转吃满）：触发后此期间再切不刷新窗口，
+         *  把 +12% 压成节奏爆发而非常驻（组合披露：CD-15%×首击+12%×清间隔，内冷 3 秒封顶）。 */
+        const val SWAP_STRIKE_ICD = 4.0f   // v4.66 复评修复轮：3→4 秒，压慢武器准常驻
+        /** 挡弹回能：每击落一发敌弹 +2 能量（能量上限 100），每秒共享封顶 +6
+         *  （复评修复轮：原单次挥砍封顶被快武器刷成 +60% 能量收入，改每秒封顶）。 */
+        const val PARRY_ENERGY_PER = 2f
+        const val PARRY_ENERGY_CAP = 6f
+        /** 单次挥砍击落上限（复评修复轮 MiniMax/DeepSeek：只封回能不封击落数，
+         *  密集弹幕会被整片清空；取最近 4 发，其余穿过）。 */
+        const val PARRY_MAX_PER_SWING = 4
         const val META_VICTORY_BONUS = 50   // 主线通关的残响奖励
         /** 本局残响结算公式：最深层 ×2 + 击杀 ÷5（向下取整）+ 主线通关 50。
          *  v3.2：噩梦难度在总公式后乘 ×1.5（+50%）——diff 由 MainActivity 结算点传入
@@ -2922,6 +2937,11 @@ class Game(seed: Long = System.nanoTime()) {
     var subWeapon: Weapon? = null
     /** v4.3：快切冷却剩余秒（瞬时量不入档，读档清零）。 */
     var swapCdT = 0f
+    /** v4.66：切入一击剩余窗口秒（瞬时量不入档，读档/新局清零；>0 时首个攻击动作吃 +12%）。 */
+    var swapStrikeT = 0f
+    var swapStrikeCdT = 0f   // v4.66：切入一击内冷却剩余（瞬时量不入档）
+    /** v4.66：本局挡弹击落总数（瞬时统计不入档，供结算/自测口径）。 */
+    var parryCountRun = 0
     /** v4.3：快切钮显隐判定（无副武器不画不命中，ControlsView 与自测共用）。 */
     fun swapButtonVisible(): Boolean = subWeapon != null
     // v2.7：armorDef 语义改为「保底防御」——旧单件护甲机制的迁移落点：老存档读入时原
@@ -3686,6 +3706,11 @@ class Game(seed: Long = System.nanoTime()) {
     private var shotChargeMul = 1f
     private var shotChargeFrac = 0f
     var swingT = 0f; var swingAngle = 0f
+    // v4.66：本次挥砍的挡弹判定几何（挥砍瞬间按武器射程/弧宽快照，swingT 窗口内有效）
+    var swingRangeF = 0f; var swingArcF = 0f
+    private var parryEnergyThisSwing = 0f   // v4.66：本秒窗口已回能量（每秒封顶 PARRY_ENERGY_CAP）
+    private var parryEnergyResetT = 0f      // v4.66：回能封顶窗口剩余秒
+    private var parryThisSwing = 0          // v4.66：本次挥砍已击落数（封顶 PARRY_MAX_PER_SWING）
     private var calmT = 0f
     var shake = 0f
     // v4.12：性能档位（0 流畅 / 1 均衡 / 2 省电）——GameView 帧率监测或设置手动档写入，
@@ -4166,7 +4191,7 @@ class Game(seed: Long = System.nanoTime()) {
         bigPotions = 0; ragePotions = 0; shieldPotions = 0
         rageT = 0f; shieldHp = 0
         weapon = Weapon(WP_PISTOL, 0, 6)
-        subWeapon = null; swapCdT = 0f   // v4.3：副武器整局重置（新局无副武器、快切 CD 归零）
+        subWeapon = null; swapCdT = 0f; swapStrikeT = 0f; swapStrikeCdT = 0f; parryCountRun = 0   // v4.3/v4.66：副武器整局重置
         weaponGainHook?.invoke(weapon.type)   // v3.1：开局初始武器也算「曾装备」
         armorDef = 0; armorName = "布衣"
         // v2.7：防具整局重置（四槽清空、生命词条烘入量归零；maxHp 已在上方按角色+局外重算、不含词条）
@@ -5998,6 +6023,10 @@ class Game(seed: Long = System.nanoTime()) {
     /** v4.39 UI: 当前武器单发伤害估计, 供怪血条发数刻度。 */
     fun shotDamageEstimate(): Int = weaponHitDamage(weapon)
 
+    /** v4.66：显示伤害统一口径 = 结算漏斗 weaponHitDamage（HUD/对比当前武器共用，
+     *  含全部乘区；武器卡面 describe 的 approxDamage 是基础口径、已标注「基础伤害」）。 */
+    fun displayDamage(w: Weapon): Int = weaponHitDamage(w)
+
     private fun weaponHitDamage(w: Weapon): Int =
         (w.power * WP_DMG_MUL[w.type] * dmgScale() * (1f + 0.12f * talentCount(T_POWER)) *
             forgeDamageMul() *
@@ -6190,6 +6219,10 @@ class Game(seed: Long = System.nanoTime()) {
         if (attackBufferT > 0) attackBufferT -= dt // v4.36 预输入窗口
         if (swingCd > 0) swingCd -= dt
         if (swapCdT > 0) swapCdT -= dt   // v4.3：快切冷却（局内时间，暂停不计）
+        if (swapStrikeT > 0) swapStrikeT -= dt   // v4.66：切入一击窗口（局内时间）
+        if (swapStrikeCdT > 0) swapStrikeCdT -= dt   // v4.66：切入内冷却
+        if (parryEnergyResetT > 0) { parryEnergyResetT -= dt
+            if (parryEnergyResetT <= 0f) parryEnergyThisSwing = 0f }   // v4.66：挡弹回能秒窗重置
         if (petSkillCdT > 0) petSkillCdT -= dt   // v4.16：宠物主动技冷却（局内时间，暂停不计）
         if (swingT > 0) swingT -= dt
         if (beamT > 0) beamT -= dt
@@ -6958,6 +6991,26 @@ class Game(seed: Long = System.nanoTime()) {
         return best
     }
 
+    /** v4.66：武器近战射程（挥砍伤害与挡弹判定共用同一口径，防漂移）。 */
+    fun meleeRangeOf(w: Weapon): Float = when (w.type) {
+        WP_GREATSWORD -> 2.3f
+        WP_SPEAR -> SPEAR_RANGE
+        else -> MELEE_RANGE
+    }
+
+    /** v4.66：武器挥砍弧宽（含穿透芯/狂怒进化放大；挥砍与挡弹共用）。 */
+    fun meleeArcOf(w: Weapon): Float {
+        val arcBase = when (w.type) {
+            WP_GREATSWORD -> 1.7f
+            WP_SPEAR -> SPEAR_ARC
+            else -> MELEE_ARC
+        }
+        var arc = if (w.hasMod(MOD_PIERCE)) arcBase * (1f + 0.4f * modBoost()) else arcBase
+        if (w.evolved == 2 && w.type == WP_GREATSWORD) arc *= 1.6f
+        if (w.evolved == 2 && w.type == WP_SPEAR) arc *= 1.8f
+        return arc
+    }
+
     private fun handleAttack(dt: Float) {
         val w = weapon
         if (w.type != WP_CHARGE) chargeT = 0f   // v3.25：换下蓄能重炮即清蓄力（防换武器后残蓄误发）
@@ -6976,7 +7029,7 @@ class Game(seed: Long = System.nanoTime()) {
                         fireCd = WP_INTERVAL[WP_LASER] / effRateMul() * (if (w.evolved == 1) 1f / 1.3f else 1f)
                         sfx(weaponFireSfx(WP_LASER))   // v3.20：激光跳伤节拍即光束滋滋声（与命中音同点）
                         wearWeapon(w, 0.5f)   // v4.61：激光每 2 跳磨损 1（定值）
-                        damageMonster(target, (weaponHitDamage(w) * if (w.evolved == 2) 1.4f else 1f).toInt(), faceAngle, 0.5f, w.crit)   // v4.4 狂怒激光：每跳 +40%（A 形态是频率 +30%）
+                        damageMonster(target, (weaponHitDamage(w) * (if (w.evolved == 2) 1.4f else 1f) * consumeSwapStrikeMul()).toInt(), faceAngle, 0.5f, w.crit)   // v4.66：切入一击吃激光首跳   // v4.4 狂怒激光：每跳 +40%（A 形态是频率 +30%）
                         if (w.split) {
                             val second = monsters.filter { it !== target && it.roomCell == playerCell() }
                                 .minByOrNull { hypot(it.fx - fx, it.fy - fy) }
@@ -6999,13 +7052,25 @@ class Game(seed: Long = System.nanoTime()) {
             val barrelInArc = barrels.any { it.alive &&
                 hypot(it.x + 0.5f - fx, it.y + 0.5f - fy) <= MELEE_RANGE + 0.4f &&
                 angleDiff(atan2(it.y + 0.5f - fy, it.x + 0.5f - fx), faceAngle) <= MELEE_ARC }
-            if (swingCd <= 0f && (barrelInArc || fakeWallInArc(MELEE_RANGE, MELEE_ARC))) {
+            // v4.66：无目标空挥扩展挡弹——敌弹进入挥砍射程时按攻击空挥击落，
+            // 自动面向最近来弹（评审团必测项：多方向来弹取最近一发定朝向）；
+            // 木桶/伪装墙空挥优先旧口径不转向。空挥不消费切入一击。
+            val parryTarget = if (canParryWith(w.type)) projectiles
+                .filter { !it.fromPlayer &&
+                    hypot(it.fx - fx, it.fy - fy) <= meleeRangeOf(w) + 0.14f }
+                .minByOrNull { hypot(it.fx - fx, it.fy - fy) } else null
+            if (swingCd <= 0f && (barrelInArc || fakeWallInArc(MELEE_RANGE, MELEE_ARC) ||
+                    parryTarget != null)) {
                 wearWeapon(w)   // v4.61：空挥砸桶/伪装墙同样磨损
                 swingCd = 0.36f / effRateMul()
-                swingT = 0.18f; swingAngle = faceAngle
+                if (!barrelInArc && parryTarget != null)
+                    faceAngle = atan2(parryTarget.fy - fy, parryTarget.fx - fx)
+                swingT = 0.18f; swingAngle = faceAngle; parryThisSwing = 0
+                swingRangeF = meleeRangeOf(w); swingArcF = meleeArcOf(w)
                 sfx("swing")
                 breakBarrelsInArc(MELEE_RANGE, MELEE_ARC)
                 breakFakeWallsInArc(MELEE_RANGE, MELEE_ARC)
+                parryEnemyProjectiles()   // v4.66：挥砍瞬间即时判定
             }
             return
         }
@@ -7013,10 +7078,23 @@ class Game(seed: Long = System.nanoTime()) {
         val dist = hypot(dx, dy)
         faceAngle = atan2(dy, dx)
         // v1.12：战矛专属近战参数（长距窄弧）；月刃轮不走通用近战（必须发弹环绕，贴身也发）
-        val meleeRange = when (w.type) {
-            WP_GREATSWORD -> 2.3f
-            WP_SPEAR -> SPEAR_RANGE
-            else -> MELEE_RANGE
+        val meleeRange = meleeRangeOf(w)   // v4.66：收口助手（与挡弹同口径）
+        // v4.66：大剑/战矛目标在射程外时原本无动作——敌弹贴身则改空挥挡弹
+        if ((w.type == WP_GREATSWORD || w.type == WP_SPEAR) &&
+            dist > meleeRange + target.radius && swingCd <= 0f) {
+            val pt = projectiles.filter { !it.fromPlayer &&
+                hypot(it.fx - fx, it.fy - fy) <= meleeRange + 0.14f }
+                .minByOrNull { hypot(it.fx - fx, it.fy - fy) }
+            if (pt != null) {
+                wearWeapon(w)
+                swingCd = WP_INTERVAL[w.type] / effRateMul()
+                faceAngle = atan2(pt.fy - fy, pt.fx - fx)
+                swingT = 0.18f; swingAngle = faceAngle; parryThisSwing = 0
+                swingRangeF = meleeRange; swingArcF = meleeArcOf(w)
+                sfx(weaponFireSfx(w.type))
+                parryEnemyProjectiles()
+                return
+            }
         }
         if (w.type != WP_MOONBLADE && dist <= meleeRange + target.radius) {
             val cd = (when (w.type) {
@@ -7027,26 +7105,17 @@ class Game(seed: Long = System.nanoTime()) {
             if (swingCd <= 0f) {
                 wearWeapon(w)   // v4.61：近战挥砍磨损 1（多目标只计一次）
                 swingCd = cd
-                swingT = 0.18f; swingAngle = faceAngle
+                swingT = 0.18f; swingAngle = faceAngle; parryThisSwing = 0
+                swingRangeF = meleeRange; swingArcF = meleeArcOf(w)   // v4.66：挡弹几何快照
                 // v3.20：大剑/战矛挥砍用各自的武器音，其余武器贴身挥砍仍是通用挥击音
                 if (w.type == WP_GREATSWORD || w.type == WP_SPEAR) sfx(weaponFireSfx(w.type))
                 else sfx("swing")
                 calmT = 0f
-                val arcBase = when (w.type) {
-                    WP_GREATSWORD -> 1.7f
-                    WP_SPEAR -> SPEAR_ARC
-                    else -> MELEE_ARC
-                }
-                // v1.15：穿透芯装在近战向武器上时改为弧宽 +40%（远程武器走投射物穿透 +1）
-                // v1.15 穿透芯近战弧宽 +40%；v2.3 改装大师放大增量（+40%→+50%），穿透次数是整数不缩放
-                var arc = if (w.hasMod(MOD_PIERCE)) arcBase * (1f + 0.4f * modBoost()) else arcBase
-                // v4.4 狂怒近战：大剑旋风斩弧宽 +60% / 战矛横扫弧宽 +80%（A 形态是剑气/前冲）
-                if (w.evolved == 2 && w.type == WP_GREATSWORD) arc *= 1.6f
-                if (w.evolved == 2 && w.type == WP_SPEAR) arc *= 1.8f
+                val arc = meleeArcOf(w)   // v4.66：收口助手（穿透芯/狂怒放大口径不变）
                 val mul = (if (w.type == WP_GREATSWORD || w.type == WP_SPEAR) 1f else 0.9f) *
                     (if (w.evolved == 2 && w.type == WP_GREATSWORD) 1.35f else 1f) *
                     (if (w.evolved == 2 && w.type == WP_SPEAR) 1.1f else 1f)
-                val dmg = (weaponHitDamage(w) * mul).toInt() + 2
+                val dmg = (weaponHitDamage(w) * mul * consumeSwapStrikeMul()).toInt() + 2   // v4.66：切入一击
                 val kb = when (w.type) {
                     WP_GREATSWORD -> 13f
                     WP_SPEAR -> 9f
@@ -7077,6 +7146,7 @@ class Game(seed: Long = System.nanoTime()) {
                 breakBarrelsInArc(meleeRange, arc)
                 // v2.6：挥砍顺带砸伪装墙（战斗中流弹式发现）
                 breakFakeWallsInArc(meleeRange, arc)
+                parryEnemyProjectiles()   // v4.66：挥砍瞬间挡弹判定
             }
         } else if (w.type != WP_GREATSWORD && w.type != WP_SPEAR && fireCd <= 0f) {
             val cost = WP_COST[w.type] * w.energyMul
@@ -7132,7 +7202,7 @@ class Game(seed: Long = System.nanoTime()) {
     private fun fireProjectiles(w: Weapon, target: Monster?) {
         sfx(weaponFireSfx(w.type))   // v3.20：每把武器自己的开火音（原全武器共用 swing）
         // v3.25：蓄力倍率只对蓄能重炮的松手开火非 1（其余武器恒 1.0、逐值不变）
-        val baseDmg = (weaponHitDamage(w) * shotChargeMul).roundToInt()
+        val baseDmg = (weaponHitDamage(w) * shotChargeMul * consumeSwapStrikeMul()).roundToInt()   // v4.66：切入一击进发射快照
         val ox = fx + cos(faceAngle) * 0.45f
         val oy = fy + sin(faceAngle) * 0.45f
         val spdMul = 1f + 0.08f * talentCount(T_POWER)
@@ -9338,6 +9408,7 @@ class Game(seed: Long = System.nanoTime()) {
     }
 
     private fun updateProjectiles(dt: Float) {
+        parryEnemyProjectiles()   // v4.66：挥砍窗口内逐帧扫掠挡弹（迭代开始前，集合安全）
         val dead = ArrayList<Projectile>()
         inProjectileLoop = true
         for (p in projectiles) {
@@ -10143,11 +10214,56 @@ class Game(seed: Long = System.nanoTime()) {
         subWeapon = weapon
         weapon = sub
         swapCdT = SUB_SWAP_CD
+        if (swapStrikeCdT <= 0f) swapStrikeT = SWAP_STRIKE_WINDOW   // v4.66：内冷却外才开窗（防旋转吃满）
         fireCd = 0f; swingCd = 0f; chargeT = 0f
         weaponGainHook?.invoke(weapon.type)   // v3.1：图鉴武器收集（快切上身也是易主）
-        floaters.add(FloatText(fx, fy - 0.9f, 0.9f, "⇄ ${weapon.displayName()}", 0xFFF5C542.toInt(), true))
+        floaters.add(FloatText(fx, fy - 0.9f, 0.9f, "⇄ ${weapon.displayName()} · 切入一击!", 0xFFF5C542.toInt(), true))
         sfx("roll")
         return true
+    }
+
+    /** v4.66：切入一击消费——窗口内首个攻击动作调用，返回伤害乘区并清窗口（只吃一次）。 */
+    fun consumeSwapStrikeMul(): Float {
+        if (swapStrikeT <= 0f) return 1f
+        swapStrikeT = 0f
+        swapStrikeCdT = SWAP_STRIKE_ICD
+        return SWAP_STRIKE_MUL
+    }
+
+    /** v4.66：武器是否可挥砍挡弹（C2 口径：激光/蓄能重炮/月刃轮不走通用近战，不可挡）。 */
+    fun canParryWith(type: Int): Boolean =
+        type != WP_LASER && type != WP_CHARGE && type != WP_MOONBLADE
+
+    /**
+     * v4.66：近战挡弹幕判定——挥砍窗口（swingT>0）内，敌方投射物进入本次挥砍
+     * 射程+0.14 与弧宽内即击落。挥砍瞬间与 updateProjectiles 每帧各调一次
+     * （高速弹靠窗口内逐帧扫掠，不做线段求交——弹速 ≤ 约 6 格/秒、帧移 ≤0.1 格，
+     * 射程带宽足够）。回能每发 +2、单次挥砍封顶 +6；不反弹伤害。
+     * Boss 普通投射物同口径可挡（激光/法阵/AoE 不是投射物，天然不可挡）。
+     * 返回本次击落数。迭代外调用（handleAttack）与迭代内（updateProjectiles 循环前）
+     * 均安全：本函数自带 removeAll，不在 projectiles 迭代中途改集合。
+     */
+    fun parryEnemyProjectiles(): Int {
+        if (swingT <= 0f || swingRangeF <= 0f) return 0
+        val hit = projectiles.filter { p ->
+            !p.fromPlayer &&
+                hypot(p.fx - fx, p.fy - fy) <= swingRangeF + 0.14f &&
+                angleDiff(atan2(p.fy - fy, p.fx - fx), swingAngle) <= swingArcF
+        }.sortedBy { hypot(it.fx - fx, it.fy - fy) }
+            .take((PARRY_MAX_PER_SWING - parryThisSwing).coerceAtLeast(0))
+        if (hit.isEmpty()) return 0
+        projectiles.removeAll(hit.toSet())
+        parryCountRun += hit.size; parryThisSwing += hit.size
+        if (parryEnergyResetT <= 0f) { parryEnergyThisSwing = 0f; parryEnergyResetT = 1.0f }
+        val gain = min(PARRY_ENERGY_CAP - parryEnergyThisSwing,
+            PARRY_ENERGY_PER * hit.size).coerceAtLeast(0f)
+        parryEnergyThisSwing += gain
+        energy = min(MAX_ENERGY, energy + gain)
+        for (p in hit) spawnParticle(p.fx, p.fy, 0xFF9ED8FF.toInt(), 4, 2.2f)
+        floaters.add(FloatText(fx, fy - 1.1f, 0.8f, "🛡 格挡×${hit.size}",
+            0xFF9ED8FF.toInt(), true))
+        sfx("hit")
+        return hit.size
     }
 
     /** 地面武器取舍第三选项：放入背包。满包返回 false 且不消费事件（UI 侧置灰/提示在前，
@@ -13052,7 +13168,7 @@ class Game(seed: Long = System.nanoTime()) {
             // 重抽计价与快切 CD 是瞬时量，读档归零（draft 本体不入档、读档重开）
             sealedTalents.clear(); sealedTalents.addAll(nSealed)
             subWeapon = nSubWeapon
-            draftRerollCount = 0; swapCdT = 0f
+            draftRerollCount = 0; swapCdT = 0f; swapStrikeT = 0f; swapStrikeCdT = 0f   // v4.66：切入窗口瞬时量读档清零
             // v3.15：药水改造落定（无对应段的旧档为零库存）；狂暴/护盾是瞬时量不入档，
             // 读档一律清零（与地面装备寿命读档重置同为「续玩不占便宜也不吃亏」口径外的一次
             // 明示例外：增益不跨存档，计数才是资产）

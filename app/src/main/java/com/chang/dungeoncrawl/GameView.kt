@@ -4959,6 +4959,15 @@ class ControlsView(context: Context, private val game: Game) : View(context) {
                 cdMask(canvas, swapCx, swapCy, swapR, game.swapCdT / Game.SUB_SWAP_CD)
                 p.alpha = 255
             }
+            // v4.66：切入一击窗口金环（剩余比例扫弧，窗口内首击 +12%）
+            if (game.swapStrikeT > 0f) {
+                p.style = Paint.Style.STROKE; p.strokeWidth = dp(3f)
+                p.color = 0xFFF5C542.toInt(); p.alpha = 255
+                canvas.drawArc(swapCx - swapR - dp(3f), swapCy - swapR - dp(3f),
+                    swapCx + swapR + dp(3f), swapCy + swapR + dp(3f),
+                    -90f, 360f * game.swapStrikeT / Game.SWAP_STRIKE_WINDOW, false, p)
+                p.style = Paint.Style.FILL
+            }
         }
 
         // v4.16：宠物主动技钮——圆内画泡泡（团子青蓝/团团深蓝同宠物染色口径），

@@ -334,37 +334,40 @@ class MainActivity : Activity() {
      * 关键点 sync=true 提交后等落盘（切后台/手动保存/回主菜单/导出/清档）。
      * 任何一步失败只降级（留 tmp 待下次恢复/保留旧档），绝不崩。
      */
-    private fun saveRun(sync: Boolean = false) {
+    private fun saveRun(sync: Boolean = false): Boolean {   // v4.66：返回落盘成败（手动保存提示用）
         try {
             game.flushMastery()   // v4.13：存档点顺带落盘熟练增量（切后台 onPause 也走这里）
             val s = game.serialize()
             // v4.56：空串（非 PLAYING）默认不清槽——清槽唯一入口是
             // recordRunEnd 的串行清槽；旧版空串经 planSave 清三槽，
             // 任一误触发的 saveRun 都可能抹掉有效进度
-            if (s.isEmpty()) return
+            if (s.isEmpty()) return false
             val mustSync = sync
             // v4.60：按本局模式选槽（种子局独立槽），他模式存档分毫不动
             val slot = SaveLogic.slotId(game.mode, game.seededRun)
             val seq = saveSeq[slot].incrementAndGet()
-            val task = saveExecutor.submit {
-                if (seq < saveSeq[slot].get()) return@submit  // 已被本槽更新写档/清槽取代
-                writeSaveSlots(s, seq, slot)
+            val task = saveExecutor.submit<Boolean> {
+                if (seq < saveSeq[slot].get()) false  // 已被本槽更新写档/清槽取代
+                else writeSaveSlots(s, seq, slot)
             }
             if (mustSync) {
-                try { task.get(3, java.util.concurrent.TimeUnit.SECONDS) }
+                return try { task.get(3, java.util.concurrent.TimeUnit.SECONDS) }
                 catch (e: Exception) {
                     android.util.Log.w("DungeonCrawl", "存档同步落盘超时/失败，降级后台继续", e)
+                    false
                 }
             }
+            return true   // 异步路径已排队（成败由下次读档探针兜底）
         } catch (e: Exception) {
             android.util.Log.w("DungeonCrawl", "saveRun 失败（降级：保留旧档）", e)
+            return false
         }
     }
 
     /** 后台线程执行：tmp commit → 探针校验 → 轮换提升 commit。失败不崩、留恢复路径。
      *  v4.56：commit 前复核 seq——期间 recordRunEnd 清槽（bump seq）或更新
      *  写档已排队时放弃提升，防结束局被迟到写档复活。 */
-    private fun writeSaveSlots(s: String, seq: Long, slot: Int) {
+    private fun writeSaveSlots(s: String, seq: Long, slot: Int): Boolean {   // v4.66：主档落定才算成功
         val (kMain, kBak, kTmp) = slotKeys(slot)
         try {
             val oldMain = prefs.getString(kMain, null)
@@ -376,11 +379,11 @@ class MainActivity : Activity() {
                     prefs.edit().remove(kMain).remove(kBak)
                         .remove(kTmp).apply()
                 }
-                return
+                return true
             }
             if (plan.abort) {
                 android.util.Log.w("DungeonCrawl", "新档探针校验不过，放弃本次写入、保留旧档")
-                return
+                return false
             }
             // ① tmp 先同步落盘：此后进程被杀，tmp 槽就是最新好档，读档可恢复
             if (!prefs.edit().putString(kTmp, s).commit()) {
@@ -390,11 +393,11 @@ class MainActivity : Activity() {
             val written = prefs.getString(kTmp, null)
             if (written != s || !probeParses(written)) {
                 prefs.edit().remove(kTmp).apply()
-                return
+                return false
             }
             if (seq < saveSeq[slot].get()) {   // v4.56：已被本槽清槽/更新写档取代，放弃提升
                 prefs.edit().remove(kTmp).apply()
-                return
+                return false
             }
             // ② 提升：bak 只存已验证好档（plan 决策），主档=新档，清 tmp，一次 commit
             val e = prefs.edit()
@@ -405,8 +408,10 @@ class MainActivity : Activity() {
                 prefs.edit().putString(kTmp, s).apply()
             }
             hasSaveCache.remove(slot)
+            return prefs.getString(kMain, null) == s   // v4.66：读回核对主档
         } catch (e: Exception) {
             android.util.Log.w("DungeonCrawl", "writeSaveSlots 失败（降级：旧档/tmp 仍可恢复）", e)
+            return false
         }
     }
 
@@ -2977,10 +2982,11 @@ class MainActivity : Activity() {
         }
         item("保存进度") {
             // 保存进度：立即落盘并明确确认，然后回到暂停菜单（仍保持暂停）
-            saveRun(sync = true)
-            lastAutoSaveMs = System.currentTimeMillis()
+            val savedOk = saveRun(sync = true)   // v4.66：失败如实提示，不再无条件报已保存
+            if (savedOk) lastAutoSaveMs = System.currentTimeMillis()
             Toast.makeText(this,
-                "已保存：第 ${game.floor} 层 · Lv.${game.level} · 金币 ${game.gold}",
+                if (savedOk) "已保存：第 ${game.floor} 层 · Lv.${game.level} · 金币 ${game.gold}"
+                else "保存失败：旧存档仍保留，请稍后再试",
                 Toast.LENGTH_LONG).show()
             pauseMenuShowing = false
             mainHandler.post { openPauseMenu() }
@@ -3310,7 +3316,7 @@ class MainActivity : Activity() {
             if (subW != null) {
                 val subCard = UiKit.listCard(this, accent = Game.RARITY_COLORS[subW.rarity])
                 subCard.addView(TextView(this).apply {
-                    text = "⇄ 副武器：${subW.displayName()}（战斗中点快切钮与主武器交换，改装件各带各的）"
+                    text = "⇄ 副武器：${subW.displayName()}（点快切钮双持轮换：切后 2 秒内首击 +12%；近战挥砍可格挡弹幕回能量）"
                     textSize = UiKit.textSmall
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(Game.RARITY_COLORS[subW.rarity])
@@ -3394,7 +3400,7 @@ class MainActivity : Activity() {
                 val detailCard = UiKit.listCard(this)
                 detailCard.addView(TextView(this).apply {
                     text = when {
-                        w != null -> "${w.describe(game.level)}\n${game.masteryLine(w.type)}\n当前武器：${game.weapon.displayName()}（伤害 ~${game.weapon.approxDamage(game.level)}）"
+                        w != null -> "${w.describe(game.level)}\n结算伤害 ~${game.displayDamage(w)}\n${game.masteryLine(w.type)}\n当前武器：${game.weapon.displayName()}（结算伤害 ~${game.displayDamage(game.weapon)}）"
                         a != null -> {
                             val cur = game.armorPieces[a.slot]
                             "${a.describe()}\n当前${Game.SLOT_NAMES[a.slot]}：${cur?.let { "${it.displayName()} · 防御 ${it.effDef()}" } ?: "（空）"}"
@@ -3653,11 +3659,19 @@ class MainActivity : Activity() {
         val deepest = maxOf(prefs.getInt("rec_deepest", 0),
             prefs.getInt("endless_deepest", 0), prefs.getInt("abyss_deepest", 0))
         val fireCard = UiKit.listCard(this, accent = UiKit.gold)
-        fireCard.addView(body(
-            "残响 ${Game.fmtNum(metaShards())} · 六系天赋 $metaSum/$metaMax 级\n" +
-                "图鉴 $codexGot/$codexTotal（$codexPct%）· 成就 $achGot/${Game.ACH_NAMES.size}" +
-                " · 最深纪录 ${deepest} 层",
-            UiKit.textMain, bold = true))
+        // v4.66：摘要做成可刷新引用——子面板（领奖/成长）返回后窗口焦点恢复时重算
+        fun fireText(): String {
+            val ms = metaLevels().sum()
+            val (cg, ct) = codexTotals()
+            val cp = if (ct > 0) cg * 100 / ct else 0
+            val ag = Game.ACH_NAMES.indices.count { achDate(it) != null }
+            val dp2 = maxOf(prefs.getInt("rec_deepest", 0),
+                prefs.getInt("endless_deepest", 0), prefs.getInt("abyss_deepest", 0))
+            return "残响 ${Game.fmtNum(metaShards())} · 六系天赋 $ms/$metaMax 级\n" +
+                "图鉴 $cg/$ct（$cp%）· 成就 $ag/${Game.ACH_NAMES.size} · 最深纪录 $dp2 层"
+        }
+        val fireTv = body(fireText(), UiKit.textMain, bold = true)
+        fireCard.addView(fireTv)
         fireCard.addView(body("下地牢前先在篝火边坐坐——成长、故人、配方与档案都在这里。"))
         content.addView(fireCard)
         content.addView(dialogJellyButton("局外成长（残响强化六系）", primary = true) {
@@ -3733,26 +3747,29 @@ class MainActivity : Activity() {
         }
         val claimable = codexClaimableMask()
         val claimN = Integer.bitCount(claimable)
-        fun archiveRow(left: Pair<String, () -> Unit>, right: Pair<String, () -> Unit>) {
+        fun archiveRow(left: Pair<String, () -> Unit>,
+                       right: Pair<String, () -> Unit>): Pair<Button, Button> {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT)
             }
+            val btns = ArrayList<Button>()
             for ((i, item) in listOf(left, right).withIndex()) {
                 val b = dialogJellyButton(item.first) { item.second() }
                 b.layoutParams = LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                 ).apply { topMargin = dp(8); if (i > 0) leftMargin = dp(8) }
-                row.addView(b)
+                row.addView(b); btns.add(b)
             }
             content.addView(row)
+            return btns[0] to btns[1]
         }
-        archiveRow(
+        val (achBtn, codexBtn) = archiveRow(
             "成就 $achGot/${Game.ACH_NAMES.size}" to { openAchPanel() },
             "图鉴 $codexPct%" + (if (claimN > 0) " ●$claimN" else "") to { openCodexPanel() })
-        archiveRow(
+        val (statsBtn, hofBtn) = archiveRow(
             "战绩 · 最深 ${deepest} 层" to { openStatsPanel() },
             "名人堂 $hofGot/${Game.HOF_KEYS.size}" to { openHallOfFamePanel() })
         val dialogRef = arrayOfNulls<Dialog>(1)
@@ -3761,6 +3778,30 @@ class MainActivity : Activity() {
         })
         val d = panelDialog(panel)
         dialogRef[0] = d
+        // v4.66：子面板关闭、营地窗口重获焦点时刷新摘要与档案徽章（只读重算、幂等，
+        // 不重触发任何发奖——MiniMax v4.65 复评指出领奖后摘要不刷新）
+        val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            if (hasFocus && d.isShowing) {
+                fireTv.text = fireText()
+                val ag = Game.ACH_NAMES.indices.count { achDate(it) != null }
+                val (cg, ct) = codexTotals()
+                val cp = if (ct > 0) cg * 100 / ct else 0
+                val cn = Integer.bitCount(codexClaimableMask())
+                val dp2 = maxOf(prefs.getInt("rec_deepest", 0),
+                    prefs.getInt("endless_deepest", 0), prefs.getInt("abyss_deepest", 0))
+                val hg = Game.HOF_KEYS.count {
+                    Game.hofDecode(prefs.getString(it, null)) != null }
+                achBtn.text = "成就 $ag/${Game.ACH_NAMES.size}"
+                codexBtn.text = "图鉴 $cp%" + (if (cn > 0) " ●$cn" else "")
+                statsBtn.text = "战绩 · 最深 $dp2 层"
+                hofBtn.text = "名人堂 $hg/${Game.HOF_KEYS.size}"
+            }
+        }
+        d.window?.decorView?.viewTreeObserver?.addOnWindowFocusChangeListener(focusListener)
+        d.setOnDismissListener {
+            d.window?.decorView?.viewTreeObserver
+                ?.removeOnWindowFocusChangeListener(focusListener)
+        }
         d.show()
     }
 
@@ -5569,12 +5610,7 @@ class MainActivity : Activity() {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }) } }
         // v1.7.7：槽内只放短名+伤害（完整 describe 仍在宝箱/掉落卡里用），槽底半透明
         // v1.8：伤害数含锻造乘区与咪噜祝福·蛮力，锻造等级以「锻造 +N」标注
-        val shownDmg = (game.weapon.approxDamage(game.level) * game.forgeDamageMul() *
-            game.weapon.enhanceMul() * game.weapon.bluntMul() *   // v4.61：每件强化+钝化同口径
-            (if (game.weapon.evolved > 0) Game.EVO_DMG_MUL else 1f) *   // v3.11：进化乘区（与 HUD 锻造标注同口径补进显示值）
-            game.effAffixDmgMul(game.weapon) *   // v3.14：词条·锋利/沉重伤害乘区（同口径补进显示值；屠戮是对目标条件乘区、不计入）
-            (if (game.altarBlessing) Game.ALTAR_BLESS_MUL else 1f) *
-            (if (game.impBlessing == Game.BLESS_POWER) 1.10f else 1f)).roundToInt()
+        val shownDmg = game.displayDamage(game.weapon)   // v4.66：与结算漏斗同一口径（原手拼乘区漏天赋/熟练/属性等）
         weaponText.text = "${game.weapon.displayName()} ~$shownDmg" +
             (if (game.forgeLevel > 0) " · 开刃 +${game.forgeLevel}" else "") +
             " · 耐${game.weapon.durability}/${game.weapon.durabilityMax()}" +
