@@ -82,8 +82,19 @@ object DropIcons {
 
     /** 防具矢量图标（按槽位画轮廓）：头盔=穹顶+盔檐+面甲缝、胸甲=躯干廓形、
      *  护腿=双片+腰带、战靴=双靴（趾向外）。u = s/2，坐标均为相对中心的比例。 */
-    fun drawArmorShape(c: Canvas, cx: Float, cy: Float, s: Float, slot: Int) {
-        val ink = Color.rgb(233, 233, 242)
+    /** v4.64：每件独立图标 = 槽位轮廓 × 品质材质色 × 套装纹样 × 强化点。
+     *  品质材质：普通粗布褐/优秀青铜绿/稀有钢蓝/史诗紫晶/传说鎏金；
+     *  套装纹样：守望者眼/疾风翼线/熔火焰星/霜语雪花（形状+颜色双通道）；
+     *  程序化矢量（评审团选优：外部素材许可/风格/体积风险高，见 CREDITS）。 */
+    fun drawArmorShape(c: Canvas, cx: Float, cy: Float, s: Float, slot: Int,
+                       rarity: Int = 2, setId: Int = -1, forgeLv: Int = 0) {
+        val ink = when (rarity.coerceIn(0, 4)) {
+            0 -> Color.rgb(196, 164, 128)
+            1 -> Color.rgb(150, 205, 160)
+            2 -> Color.rgb(165, 200, 245)
+            3 -> Color.rgb(205, 165, 255)
+            else -> Color.rgb(255, 214, 110)
+        }
         val dark = Color.rgb(22, 18, 30)
         val u = s / 2f
         fun lx(v: Float) = cx + v * u
@@ -123,10 +134,47 @@ object DropIcons {
                 }
             }
         }
+        // v4.64 套装纹样（中心徽记，形状区分不只靠颜色）
+        if (setId in Game.SET_COLORS.indices) {
+            val sc = Game.SET_COLORS[setId]
+            when (setId) {
+                Game.SET_WATCHER -> {   // 眼
+                    fillCircle(c, cx, cy + u * 0.08f, u * 0.2f, sc)
+                    fillCircle(c, cx, cy + u * 0.08f, u * 0.09f, dark)
+                }
+                Game.SET_GALE -> {   // 翼线
+                    line(c, lx(-0.34f), ly(0.22f), lx(0.3f), ly(-0.08f), sc, s * 0.055f)
+                    line(c, lx(-0.26f), ly(0.4f), lx(0.22f), ly(0.12f), sc, s * 0.045f)
+                }
+                Game.SET_EMBER -> star(c, cx, cy + u * 0.1f, u * 0.24f, sc)   // 焰星
+                else -> {   // 霜语雪花
+                    for (a in floatArrayOf(0f, 60f, 120f)) {
+                        val rad = Math.toRadians(a.toDouble())
+                        line(c, cx - cos(rad).toFloat() * u * 0.22f, cy + u * 0.1f - sin(rad).toFloat() * u * 0.22f,
+                            cx + cos(rad).toFloat() * u * 0.22f, cy + u * 0.1f + sin(rad).toFloat() * u * 0.22f,
+                            sc, s * 0.04f)
+                    }
+                }
+            }
+        }
+        // v4.64 品质饰边：史诗/传说加顶部宝石点（传说双点）
+        if (rarity >= 3) {
+            fillCircle(c, cx, ly(-0.86f), u * 0.1f,
+                if (rarity >= 4) Color.rgb(255, 240, 170) else Color.rgb(225, 190, 255))
+            if (rarity >= 4) {
+                fillCircle(c, lx(-0.34f), ly(-0.78f), u * 0.07f, Color.rgb(255, 240, 170))
+                fillCircle(c, lx(0.34f), ly(-0.78f), u * 0.07f, Color.rgb(255, 240, 170))
+            }
+        }
+        // v4.64 强化点（底部金点 = forgeLv）
+        for (i in 0 until forgeLv.coerceIn(0, 3)) {
+            fillCircle(c, cx + (i - (forgeLv - 1) / 2f) * u * 0.34f, ly(0.88f),
+                u * 0.09f, UiKit.gold)
+        }
     }
 
     /** 武器矢量图标（按类型画轮廓特征）：枪/弩/弓/镖/杖/剑/矛/轮各有辨识形。 */
-    fun drawWeaponShape(c: Canvas, cx: Float, cy: Float, s: Float, type: Int) {
+    fun drawWeaponShape(c: Canvas, cx: Float, cy: Float, s: Float, type: Int, rarity: Int = 2) {
         val steel = Color.rgb(206, 213, 225)
         val wood = Color.rgb(158, 108, 62)
         val dark = Color.rgb(22, 18, 30)

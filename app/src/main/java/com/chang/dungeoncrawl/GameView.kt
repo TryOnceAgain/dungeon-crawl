@@ -1856,7 +1856,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
                         val s = dropIconS
                         val blinkLayer = beginDropBlink(canvas, item, cxp, cyp, s, animT)
                         drawDropFrame(canvas, cxp, cyp, s, w.rarity, -1, animT)
-                        drawWeaponShape(canvas, cxp, cyp, s, w.type)
+                        drawWeaponShape(canvas, cxp, cyp, s, w.type, w.rarity)
                         if (blinkLayer) canvas.restore()
                     }
                 }
@@ -1883,9 +1883,13 @@ class GameView(context: Context, private val game: Game) : View(context) {
                         val s = dropIconS
                         val blinkLayer = beginDropBlink(canvas, item, cxp, cyp, s, animT)
                         drawDropFrame(canvas, cxp, cyp, s, ap.rarity, ap.setId, animT)
-                        drawArmorShape(canvas, cxp, cyp, s, ap.slot)
+                        drawArmorShape(canvas, cxp, cyp, s, ap.slot, ap.rarity, ap.setId, ap.forgeLv)
                         if (blinkLayer) canvas.restore()
-                    } else { textPaint.color = Color.WHITE; canvas.drawText("🛡", cxp, cyp + tile * 0.21f, textPaint) }
+                     } else {   // v4.64 旧式防具物也画图形（胸甲轮廓），无文字图标残留
+                        val s = dropIconS
+                        drawDropFrame(canvas, cxp, cyp, s, item.nameIdx.coerceIn(0, 4), -1, animT)
+                        drawArmorShape(canvas, cxp, cyp, s, Game.SLOT_CHEST, item.nameIdx.coerceIn(0, 4), -1, 0)
+                    }
                 }
                 Game.I_GOLD -> {
                     val coinBmp = coinBmps[(animT * 8f).toInt() % 4]
@@ -2785,11 +2789,12 @@ class GameView(context: Context, private val game: Game) : View(context) {
     private fun drawDropFrame(c: Canvas, cx: Float, cy: Float, s: Float, rarity: Int, setId: Int, animT: Float) =
         DropIcons.drawFrame(c, cx, cy, s, rarity, setId, animT)
 
-    private fun drawArmorShape(c: Canvas, cx: Float, cy: Float, s: Float, slot: Int) =
-        DropIcons.drawArmorShape(c, cx, cy, s, slot)
+    private fun drawArmorShape(c: Canvas, cx: Float, cy: Float, s: Float, slot: Int,
+                               rarity: Int = 2, setId: Int = -1, forgeLv: Int = 0) =
+        DropIcons.drawArmorShape(c, cx, cy, s, slot, rarity, setId, forgeLv)
 
-    private fun drawWeaponShape(c: Canvas, cx: Float, cy: Float, s: Float, type: Int) =
-        DropIcons.drawWeaponShape(c, cx, cy, s, type)
+    private fun drawWeaponShape(c: Canvas, cx: Float, cy: Float, s: Float, type: Int, rarity: Int = 2) =
+        DropIcons.drawWeaponShape(c, cx, cy, s, type, rarity)
 
     // ---------- v3.15：药剂瓶形（地面掉落与喝药长按选单共用） ----------
 
@@ -4944,9 +4949,8 @@ class ControlsView(context: Context, private val game: Game) : View(context) {
                 if (flashing(swapFlashMs)) swapR * UiKit.pressScale else swapR,
                 if (flashing(swapFlashMs)) UiKit.brighten(UiKit.btnRoll) else UiKit.btnRoll,
                 UiKit.btnRollEdge)
-            tp.alpha = iconA
-            tp.color = Color.WHITE; tp.textSize = dp(UiKit.textBody) * ctlScale
-            canvas.drawText(Game.WP_GLYPH[sub.type], swapCx, swapCy + dp(5.5f) * ctlScale, tp)
+            // v4.64 快切钮画副武器图形图标(原 emoji 文字)
+            DropIcons.drawWeaponShape(canvas, swapCx, swapCy, swapR * 1.15f, sub.type, sub.rarity)
             tp.color = UiKit.steelEdge; tp.textSize = dp(UiKit.textMicro) * ctlScale
             canvas.drawText("⇄", swapCx + swapR * 0.72f, swapCy - swapR * 0.55f, tp)
             tp.alpha = 255

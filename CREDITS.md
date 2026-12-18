@@ -38,3 +38,12 @@
     impacts/ground-slam → fx_ground_slam（Boss 登场）、holy/heal-aoe → fx_heal（治疗）、
     holy/divine-shield → fx_divine_shield（圣盾）、fire/meteor 落点段 → fx_meteor（陨星）、
     impacts/hit-spark（换 ember 橙色板）→ fx_forge_spark（锻造）。
+
+## v4.64 防具/武器图标
+
+- 防具与武器图标为本工程程序化组合矢量绘制（`DropIcons.kt`：槽位轮廓 ×
+  品质材质色 × 套装纹样 × 强化金点），无第三方素材、无许可风险。
+- 本版评估过外部 CC0 像素素材路线（OpenGameArt 等）：五模型评审团一致选
+  程序化组合——逐件核许可、风格统一与小尺寸可辨识成本高，且外部素材难以
+  表达「每件独立」（套装/品质/强化组合）。故未引入外部素材；既有 0x72
+  DungeonTileset II（CC0）怪物/地砖素材口径不变（见上文）。

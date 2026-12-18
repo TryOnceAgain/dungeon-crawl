@@ -163,7 +163,8 @@ class MainActivity : Activity() {
     private var prevGold = -1
     private lateinit var infoText: TextView
     private lateinit var weaponSlot: LinearLayout
-    private lateinit var weaponGlyph: TextView
+    private lateinit var weaponGlyph: FrameLayout
+    private var weaponGlyphKey = ""
     private lateinit var weaponText: TextView
     // v4.3：副武器小槽（武器槽右侧小框：⇄ + glyph + 短名，无副武器时 GONE）
     private lateinit var subWeaponSlot: LinearLayout
@@ -517,6 +518,7 @@ class MainActivity : Activity() {
                 Toast.LENGTH_LONG).show()
             return false
         }
+        migrateLegacyIdentity(slot)   // v4.64：旧档独立编号+快照落盘
         when (d.source) {
             SaveLogic.Source.TMP -> {
                 android.util.Log.w("DungeonCrawl", "已从 tmp 槽恢复最新存档（上次写档中途被杀）")
@@ -551,6 +553,19 @@ class MainActivity : Activity() {
     // ---------------- v2.1 局外成长（残响 / 六系强化；存 prefs，不入游戏存档） ----------------
 
     private fun metaShards(): Int = prefs.getInt("meta_shards", 0)
+
+    /** v4.64 天赋加难层数门槛：升第 4 级需最深 ≥10 层、第 5 级需 ≥15 层
+     *  （任一模式纪录）；已解锁等级不回收、门槛只拦下一级。返回 null=可升。 */
+    private fun metaGateText(lv: Int): String? {
+        val deepest = maxOf(prefs.getInt("rec_deepest", 0),
+            prefs.getInt("endless_deepest", 0), prefs.getInt("abyss_deepest", 0))
+        return when {
+            lv == 3 && deepest < 10 -> "需最深达 10 层（现 $deepest 层）"
+            lv == 4 && deepest < 15 && prefs.getInt("wins", 0) <= 0 ->
+                "需最深达 15 层或通关一次（现 $deepest 层）"
+            else -> null
+        }
+    }
 
     private fun metaLevels(): IntArray = IntArray(Game.META_NAMES.size) {
         prefs.getInt("meta_lv_$it", 0).coerceIn(0, Game.META_MAX_LV)
@@ -595,59 +610,52 @@ class MainActivity : Activity() {
             game.wpMasteryKills[t] = prefs.getInt("wp_mastery_$t", 0).coerceAtLeast(0)
     }
 
+    /** v4.64：生成本局独立 runId（时间+随机后缀，跨模式/同毫秒不撞）。 */
+    private fun newRunId(): String =
+        "r" + System.currentTimeMillis().toString(36) + "_" +
+            (System.nanoTime() and 0xFFFFFF).toString(36)
+
+    /** v4.64：当前局外快照（六系+宠物五字段）现算。 */
+    private fun currentMetaSnapshot(): IntArray = metaLevels() + intArrayOf(
+        if (petOnPref()) 1 else 0, petPickLvPref(), petAtkLvPref(),
+        if (petEvoUnlockedPref()) 1 else 0, if (petEvoFormPref()) 1 else 0)
+
     private fun applyMetaSnapshot(forLoad: Boolean) {
-        // v4.13：熟练计数先 flush 未落盘增量再从 prefs 灌入（读档/重开不丢本局已杀；
-        // 熟练是活累计量不进 meta_run_snapshot 快照冻结，与残响轨定格口径不同）
         game.flushMastery()
         loadMasteryPrefs()
-        syncSkinAndFeel()   // v4.7：皮肤/打击感与局外快照同点定格
+        syncSkinAndFeel()
         if (!forLoad) {
-            val lv = metaLevels()
-            // v4.6：宠物三量随快照尾部字段一并定下（开局口径与六系一致，局内改不了）；
-            // v4.11：尾部再追加进化解锁/形态两字段（共五字段）
-            val petSnap = listOf(if (petOnPref()) 1 else 0, petPickLvPref(), petAtkLvPref(),
-                if (petEvoUnlockedPref()) 1 else 0, if (petEvoFormPref()) 1 else 0)
-            prefs.edit()
-                .putString("meta_run_snapshot", (lv.toList() + petSnap).joinToString(","))
-                .putString("meta_run_id", System.currentTimeMillis().toString())
-                // v4.46：开局图鉴已收集数定格，结算算「本局点亮 X 项」
-                .putInt("codex_run_start", codexTotals().first)
-                .apply()
-            game.metaLv = lv
-            game.petOn = petSnap[0] == 1; game.petPickLv = petSnap[1]; game.petAtkLv = petSnap[2]
-            game.petEvoUnlocked = petSnap[3] == 1; game.petEvoForm = petSnap[4] == 1
+            // v4.64：开局定格进 Game 本局身份（随存档 parts[46] 主/备恢复），
+            // 不再写全局 meta_run_*（跨模式共用是结算漏发根因）；旧键保留只读兼容。
+            game.bindRunIdentity(newRunId(), currentMetaSnapshot(), codexTotals().first)
+            game.supplyRun = false
             return
         }
-        val snap = prefs.getString("meta_run_snapshot", null)?.split(",")
-        game.metaLv = if (snap != null && snap.size >= Game.META_NAMES.size) {
-            IntArray(Game.META_NAMES.size) {
-                (snap[it].toIntOrNull() ?: 0).coerceIn(0, Game.META_MAX_LV)
-            }
-        } else metaLevels()
-        // v4.6：旧快照只有六系六字段（v4.6 前开的局）→ 宠物按默认开/0 级续玩；
-        // v4.11 前快照尾部只有宠物三字段 → 进化按未解锁/团子形态续玩；
-        // 无快照兜底时读当前 prefs（与六系兜底同口径）
-        if (snap != null && snap.size >= Game.META_NAMES.size + 3) {
-            game.petOn = (snap[Game.META_NAMES.size].toIntOrNull() ?: 1) == 1
-            game.petPickLv = (snap[Game.META_NAMES.size + 1].toIntOrNull() ?: 0)
-                .coerceIn(0, Game.PET_PICK_MAX_LV)
-            game.petAtkLv = (snap[Game.META_NAMES.size + 2].toIntOrNull() ?: 0).coerceIn(0, 1)
-            if (snap.size >= Game.META_NAMES.size + 5) {
-                game.petEvoUnlocked = (snap[Game.META_NAMES.size + 3].toIntOrNull() ?: 0) == 1
-                game.petEvoForm = (snap[Game.META_NAMES.size + 4].toIntOrNull() ?: 0) == 1
-            } else {
-                game.petEvoUnlocked = false; game.petEvoForm = false
-            }
-        } else if (snap != null && snap.size == Game.META_NAMES.size) {
-            game.petOn = true; game.petPickLv = 0; game.petAtkLv = 0
-            game.petEvoUnlocked = false; game.petEvoForm = false
-        } else {
-            game.petOn = petOnPref(); game.petPickLv = petPickLvPref(); game.petAtkLv = petAtkLvPref()
-            game.petEvoUnlocked = petEvoUnlockedPref(); game.petEvoForm = petEvoFormPref()
-        }
-        if (!prefs.contains("meta_run_id")) {
-            prefs.edit().putString("meta_run_id", System.currentTimeMillis().toString()).apply()
-        }
+        // v4.64 读档：身份/快照/宠物由存档 parts[46] 在 deserialize 落定，
+        // 这里只做旧档（无身份段）迁移——在 loadRun 成功后调 migrateLegacyIdentity。
+        // 读档前先按当前 prefs 灌一遍作兜底（旧档无快照时即迁移快照来源）。
+        val snap = currentMetaSnapshot()
+        game.metaLv = IntArray(Game.META_NAMES.size) { snap[it] }
+        game.petOn = snap[Game.META_NAMES.size] == 1
+        game.petPickLv = snap[Game.META_NAMES.size + 1]
+        game.petAtkLv = snap[Game.META_NAMES.size + 2]
+        game.petEvoUnlocked = snap[Game.META_NAMES.size + 3] == 1
+        game.petEvoForm = snap[Game.META_NAMES.size + 4] == 1
+    }
+
+    /** v4.64：旧档（parts[46] 无 runId/快照）首次读档迁移——分配独立 runId
+     *  （绝不复用全局 meta_run_id，它可能已是另一局已支付编号）、以当前
+     *  prefs 为快照定格、codex 起点按当前图鉴数（本局新增从现在起算，不虚报），
+     *  随即落盘持久化；之后该槽主/备都带独立身份。 */
+    private fun migrateLegacyIdentity(slot: Int) {
+        if (game.runId.isNotEmpty() && game.runSnapshot != null) return
+        val snap = game.runSnapshot ?: currentMetaSnapshot()
+        game.bindRunIdentity(
+            if (game.runId.isNotEmpty()) game.runId else newRunId(),
+            snap,
+            if (game.codexRunStart >= 0) game.codexRunStart else codexTotals().first)
+        saveRun(sync = true)
+        android.util.Log.w("DungeonCrawl", "旧档已分配独立 runId 并落盘（槽 $slot）")
     }
 
     // ---------------- v2.5 成就（解锁状态与累计计数存 prefs 的 ach_* 键，不进游戏存档） ----------------
@@ -927,19 +935,27 @@ class MainActivity : Activity() {
         // v2.1：残响结算——只在结算时发一次。防重两道：本函数本有 endHandled 单次守卫；
         // 再以 prefs 的 meta_paid_run_id 记「已发放的 run_id」作持久防线（进程被杀、
         // 重进结算流程也不会重复领）。强杀 App 不经结算则不发（可接受口径）。
-        val rid = prefs.getString("meta_run_id", null)
-        // v2.5：成就累计与残响共用同一道防重口径——必须在下面残响发放写下 meta_paid_run_id 之前取值
-        val freshRun = rid != null && rid != prefs.getString("meta_paid_run_id", null)
+        // v4.64：结算防重按「槽位+runId」记账（meta_paid_keys 集合串，保留最近
+        // 64 条）；旧 meta_paid_run_id 单值一并认（升级前已支付的局不重发）。
+        val slot = SaveLogic.slotId(game.mode, game.seededRun)
+        val rid = game.runId.ifEmpty { null }
+        val paidKey = if (rid != null) "$slot:$rid" else null
+        val paidSet = (prefs.getString("meta_paid_keys", "") ?: "")
+            .split(",").filter { it.isNotEmpty() }.toMutableSet()
+        val alreadyPaid = paidKey != null &&
+            (paidKey in paidSet || rid == prefs.getString("meta_paid_run_id", null))
+        val freshRun = paidKey != null && !alreadyPaid
         lastShardsEarned = 0
         lastContractBonus = 0   // v3.26：本局契约残响加成（展示量，结算页用；发放块内算）
         lastWeeklyBonus = 0   // v4.9：本局脆皮周残响加成（展示量，结算页用；发放块内算）
         lastSacrificeBonus = 0   // v4.14：本局献祭残响加发（展示量，结算页用；发放块内算）
         lastCodexBonus = 0       // v4.46：图鉴档位残响加成额（展示量，发放块内算）
         // v4.46：本局点亮图鉴条数（开局定格 codex_run_start 对照；老局无定格按 0）
-        lastCodexNew = maxOf(0, codexTotals().first - prefs.getInt("codex_run_start", 0))
+        lastCodexNew = if (game.codexRunStart >= 0)
+            maxOf(0, codexTotals().first - game.codexRunStart) else 0   // v4.64 本局起点随档
         lastCodexClaimShards = CodexLogic.rewardForMask(codexClaimableMask())
         lastNgUnlocked = 0   // v3.3：本局 NG 解锁展示量先清零（通关分支命中才写）
-        if (rid != null && rid != prefs.getString("meta_paid_run_id", null)) {
+        if (freshRun) {
             // v2.9：连战走自己的残响公式（已杀 Boss×15 + 击杀÷5），防重口径与其它模式共用同一道 run_id 防线
             // v3.2：残响公式传入本局难度——噩梦 ×1.5 在公式内收口（连战同口径；每日档
             // game.difficulty 恒为普通，天然不吃加成）
@@ -973,9 +989,11 @@ class MainActivity : Activity() {
             lastShardsEarned = withCodex
             lastSacrificeBonus = game.bonusShards
             lastShardsEarned += lastSacrificeBonus
+            paidSet.add(paidKey!!)
             prefs.edit()
                 .putInt("meta_shards", metaShards() + lastShardsEarned)
                 .putString("meta_paid_run_id", rid)
+                .putString("meta_paid_keys", paidSet.toList().takeLast(64).joinToString(","))
                 .apply()
         }
         lastShardsBalance = metaShards()
@@ -1029,7 +1047,7 @@ class MainActivity : Activity() {
                 e.putString(key, RetentionLogic.encode(RetentionLogic.record(
                     RetentionLogic.decode(prefs.getString(key, null)),
                     won, depth, game.takenByCat,
-                    supply = prefs.getBoolean(RetentionLogic.SUPPLY_RUN_KEY, false))))
+                    supply = game.supplyRun)))   // v4.64 补给标记随局
                 e.putBoolean(RetentionLogic.SUPPLY_RUN_KEY, false)   // 修复轮：读后清标
                 if ((game.mode == Game.MODE_STORY || game.mode == Game.MODE_ENDLESS) &&
                     game.difficulty <= Game.DIFF_NORMAL)
@@ -1827,7 +1845,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), dp(2), dp(8), dp(2))
         }
-        weaponGlyph = TextView(this).apply { textSize = UiKit.textBody }
+        weaponGlyph = FrameLayout(this).apply {   // v4.64 图形武器图标(原 emoji 文字)
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)) }
         weaponSlot.addView(weaponGlyph)
         weaponText = TextView(this).apply {
             textSize = UiKit.textSmall; typeface = Typeface.DEFAULT_BOLD
@@ -2448,13 +2467,13 @@ class MainActivity : Activity() {
         val streak = prefs.getInt(RetentionLogic.STREAK_KEY, 0)
         if (!RetentionLogic.supplyEligible(streak, game.mode, game.difficulty,
                 game.seededRun)) {
-            prefs.edit().putBoolean(RetentionLogic.SUPPLY_RUN_KEY, false).apply()
+            game.supplyRun = false
             return
         }
         game.potions += RetentionLogic.SUPPLY_POTIONS
         game.gold += RetentionLogic.SUPPLY_GOLD
-        prefs.edit().putInt(RetentionLogic.STREAK_KEY, 0)
-            .putBoolean(RetentionLogic.SUPPLY_RUN_KEY, true).apply()   // 修复轮：补给局打标
+        game.supplyRun = true   // v4.64：标记入本局存档（parts[46]），不串其他模式
+        prefs.edit().putInt(RetentionLogic.STREAK_KEY, 0).apply()
         Toast.makeText(this,
             "🎒 连败补给：+${RetentionLogic.SUPPLY_POTIONS} 药水 +${RetentionLogic.SUPPLY_GOLD} 金币——这一局走远点。",
             Toast.LENGTH_LONG).show()
@@ -2563,9 +2582,27 @@ class MainActivity : Activity() {
             })
             addView(input)
         }
-        AlertDialog.Builder(this)
+        val seedInfo = saveInfoText(SaveLogic.SLOT_SEED)
+        val builder = AlertDialog.Builder(this)
             .setTitle("🌱 种子局")
             .setView(body)
+        if (seedInfo != null && hasSaveRun(SaveLogic.SLOT_SEED)) {
+            // v4.64：种子局继续入口（此前有档无入口）；同码重开与输入新码分开
+            builder.setNeutralButton("继续种子局") { _, _ ->
+                if (loadRun(SaveLogic.SLOT_SEED)) enterGame()
+                else Toast.makeText(this, "种子局存档损坏，无法继续",
+                    Toast.LENGTH_LONG).show()
+            }
+            body.addView(TextView(this).apply {
+                text = "进行中的种子局：$seedInfo\n点「继续种子局」接着打；" +
+                    "输入种子码点「开始」= 用新码开新局（覆盖种子槽）；" +
+                    "同码重开请进局后用暂停菜单「重新开始」（保留模式与种子）。"
+                textSize = UiKit.textSmall
+                setTextColor(UiKit.gold)
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+        builder
             .setPositiveButton("开始") { _, _ ->
                 val p = Game.decodeSeedCode(input.text.toString())
                 when {
@@ -2588,7 +2625,7 @@ class MainActivity : Activity() {
     /** v4.48：本局挑战结果（每日局专用；用时沿用结算墙钟口径含暂停）。 */
     private fun currentChallengeResult(): ChallengeLogic.Result = ChallengeLogic.Result(
         game.seedCode(), game.state == Game.STATE_VICTORY, game.floor, game.kills,
-        game.runElapsedMs() / 1000)
+        if (game.elapsedKnown) game.runElapsedMs() / 1000 else -1)   // v4.64 旧档时长未知不判胜
 
     /** v4.48：分享挑战码——系统分享面板优先，不可用时复制到剪贴板兜底。 */
     private fun shareChallenge(r: ChallengeLogic.Result) {
@@ -2965,8 +3002,9 @@ class MainActivity : Activity() {
         item("重新开始") {
             AlertDialog.Builder(this)
                 .setTitle("重新开始？")
-                .setMessage("当前进度会被新的一局覆盖。")
-                .setPositiveButton("重新开始") { _, _ -> startNewRun() }
+                .setMessage("当前进度会被新的一局覆盖（保留本局模式" +
+                    (if (game.seededRun) "与种子码，同码重开" else "") + "）。")
+                .setPositiveButton("重新开始") { _, _ -> restartRun() }   // v4.64 不串模式
                 .setNegativeButton("取消") { _, _ ->
                     pauseMenuShowing = false
                     openPauseMenu()
@@ -3042,7 +3080,7 @@ class MainActivity : Activity() {
                 accent = if (p == null) null else Game.RARITY_COLORS[p.rarity],
                 disabled = p == null, horizontal = true)
             // v4.60：槽位图形图标（空槽灰轮廓）替代文字字形
-            card.addView(armorIconView(slot, p?.rarity ?: 0, p?.setId ?: -1, 48))
+            card.addView(armorIconView(slot, p?.rarity ?: 0, p?.setId ?: -1, 48, p?.forgeLv ?: 0))
             val texts = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
@@ -3203,11 +3241,12 @@ class MainActivity : Activity() {
                 when {
                     weapon != null -> {
                         DropIcons.drawFrame(c, cx, cy, s, weapon.rarity, -1, 0f)
-                        DropIcons.drawWeaponShape(c, cx, cy, s, weapon.type)
+                        DropIcons.drawWeaponShape(c, cx, cy, s, weapon.type, weapon.rarity)
                     }
                     armor != null -> {
                         DropIcons.drawFrame(c, cx, cy, s, armor.rarity, armor.setId, 0f)
-                        DropIcons.drawArmorShape(c, cx, cy, s, armor.slot)
+                        DropIcons.drawArmorShape(c, cx, cy, s, armor.slot,
+                            armor.rarity, armor.setId, armor.forgeLv)
                     }
                 }
             }
@@ -3378,7 +3417,9 @@ class MainActivity : Activity() {
                         .setMessage("将【${e.displayName()}】分解为铁矿石 ×${(w?.rarity ?: a?.rarity ?: 0) + 1}？武器上的改装件会自动卸回背包。此操作不可撤销。")
                         .setPositiveButton("分解") { _, _ ->
                             val n = game.backpackDecomposeOre(idx)
-                            Toast.makeText(this@MainActivity, "分解得铁矿石 ×$n（现有 ${game.ironOre}）",
+                            Toast.makeText(this@MainActivity,
+                                if (n < 0) "铁矿石已满，分解取消、装备保留"
+                                else "分解得铁矿石 ×$n（现有 ${game.ironOre}）",
                                 Toast.LENGTH_SHORT).show()
                             refresh()
                         }
@@ -3714,8 +3755,10 @@ class MainActivity : Activity() {
                     "${Game.metaEffectText(i, lv)} → ${Game.metaEffectText(i, lv + 1)}"
                 }
                 val b = buyBtns[i] ?: continue
+                val gate = metaGateText(lv)
                 when {
                     lv >= Game.META_MAX_LV -> { b.text = "MAX"; UiKit.setDimmed(b, true) }
+                    gate != null -> { b.text = "升级 · ${Game.META_COSTS[lv]} 残响（$gate）"; UiKit.setDimmed(b, true) }
                     bal >= Game.META_COSTS[lv] -> { b.text = "升级 · ${Game.META_COSTS[lv]} 残响"; UiKit.setDimmed(b, false) }
                     else -> { b.text = "${Game.META_COSTS[lv]} 残响（不足）"; UiKit.setDimmed(b, true) }
                 }
@@ -3780,6 +3823,8 @@ class MainActivity : Activity() {
                 when {
                     lv >= Game.META_MAX_LV ->
                         Toast.makeText(this, "${Game.META_NAMES[i]} 已满级", Toast.LENGTH_SHORT).show()
+                    metaGateText(lv) != null ->
+                        Toast.makeText(this, metaGateText(lv), Toast.LENGTH_SHORT).show()
                     metaShards() < Game.META_COSTS[lv] ->
                         Toast.makeText(this, "残响不足", Toast.LENGTH_SHORT).show()
                     else -> {
@@ -4046,10 +4091,12 @@ class MainActivity : Activity() {
 
     private fun codexTextBlock(list: LinearLayout, title: String, unlocked: Boolean, body: String, lockedHint: String,
                                accent: Int = UiKit.gold, chips: List<Pair<String, Int>> = emptyList(),
-                               index: Int = -1) {
+                               index: Int = -1, icon: View? = null) {
         val card = UiKit.listCard(this,
             accent = if (unlocked) accent else null, disabled = !unlocked)
         val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        if (unlocked && icon != null) titleRow.addView(icon.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(8) } })
         titleRow.addView(TextView(this).apply {
             // v4.33：未收集卡带编号（图鉴补评 5/5 共识：剪影/编号），怪物页已有剪影
             text = if (unlocked) title
@@ -4191,18 +4238,19 @@ class MainActivity : Activity() {
             val masteryMark = if (unlocked) "\n${game.masteryLine(t)}" else ""
             if (unlocked && game.masteryLv(t) > 0)
                 wpChips.add("🎖熟练 Lv.${game.masteryLv(t)}" to UiKit.gold)
-            codexTextBlock(list, "${Game.WP_GLYPH[t]} ${Game.WP_NAMES[t]}", unlocked,
+            codexTextBlock(list, Game.WP_NAMES[t], unlocked,
                 "${Game.WP_CODEX[t]}$evoMark$masteryMark", "曾装备这件武器后解锁",
-                accent = UiKit.gold, chips = wpChips, index = t)
+                accent = UiKit.gold, chips = wpChips, index = t, icon = itemIconView(Weapon(t, 3, 50), null))
         }
     }
 
     private fun buildSetCodex(list: LinearLayout) {
         for (s in Game.SET_NAMES.indices) {
             val unlocked = codexHas(CODEX_SET_KEY, s)
-            codexTextBlock(list, "🛡 ${Game.SET_NAMES[s]}套装", unlocked,
+            codexTextBlock(list, "${Game.SET_NAMES[s]}套装", unlocked,
                 Game.SET_CODEX[s], "曾穿戴该套装任意一件防具后解锁（2 件另激活宠物羁绊、4 件不叠加，详见局外成长宠物区）",
-                accent = UiKit.enBlue, chips = listOf("套装" to UiKit.enBlue), index = s)
+                accent = UiKit.enBlue, chips = listOf("套装" to UiKit.enBlue), index = s,
+                icon = itemIconView(null, ArmorPiece(1, 4, 20, 5, setId = s)))
         }
     }
 
@@ -4793,7 +4841,20 @@ class MainActivity : Activity() {
     private fun exportSaveCode() {
         game.flushMastery()   // v4.13：码里带最新熟练计数（局外导出也兜底）
         if (inGame && game.state == Game.STATE_PLAYING) saveRun(sync = true)
-        val code = SaveCode.encode(prefs.all)
+        // v4.64：导出前每槽按 chooseLoad 选最新有效值（tmp 是被打断写入的最新
+        // 好档时提升为导出主值，旧主档降为备），不遗漏 tmp 进度。
+        val entries = HashMap<String, Any?>(prefs.all)
+        for (slot in 0 until SaveLogic.SLOT_COUNT) {
+            val slots = saveSlots(slot)
+            val d = SaveLogic.chooseLoad(slots) { probeParses(it) }
+            val (kMain, kBak, kTmp) = slotKeys(slot)
+            if (d.source == SaveLogic.Source.TMP && d.value != null) {
+                if (probeParses(slots.main) && slots.main != d.value) entries[kBak] = slots.main
+                entries[kMain] = d.value
+            }
+            entries.remove(kTmp)   // tmp 本体不入码（最新值已提升/或为坏残留）
+        }
+        val code = SaveCode.encode(entries)
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("dungeon-save", code))
         Toast.makeText(this,
@@ -4829,20 +4890,56 @@ class MainActivity : Activity() {
             .setTitle("📥 导入存档码")
             .setView(body)
             .setPositiveButton("校验并导入") { _, _ ->
-                val entries = SaveCode.decode(input.text.toString())
-                // v4.60：各模式槽存档键全量校验（旧单槽键/orphan 留底键同口径）
+                val decoded = SaveCode.decodeFull(input.text.toString())
+                val entries = decoded?.entries
+                // v4.64：未知局内槽键（未来新槽）中止覆盖，绝不跳过后清档
+                if (decoded != null && decoded.unknownRunKeys.isNotEmpty()) {
+                    Toast.makeText(this,
+                        "存档码含本版不认识的存档槽（${decoded.unknownRunKeys.joinToString()}），" +
+                        "请升级游戏后再导入，未做任何改动", Toast.LENGTH_LONG).show()
+                    return@setPositiveButton
+                }
+                // v4.64：各槽存档全量校验 + 槽号与内容模式匹配（种子槽须 seeded、
+                // 模式槽须同模式非种子；旧单槽/orphan 只验可读）
                 val runOk = entries != null && entries.all { (k, v) ->
-                    !k.startsWith("run_v4") || v !is String || v.isEmpty() ||
-                        Game().deserialize(v)
+                    if (!k.startsWith("run_v4") || v !is String || v.isEmpty()) true
+                    else {
+                        val probe = Game()
+                        if (!probe.deserialize(v)) false
+                        else {
+                            val slotOfKey = (0 until SaveLogic.SLOT_COUNT).firstOrNull { sl ->
+                                val (m, b, t) = slotKeys(sl); k == m || k == b || k == t
+                            }
+                            slotOfKey == null ||
+                                SaveLogic.slotId(probe.mode, probe.seededRun) == slotOfKey
+                        }
+                    }
                 }
                 if (entries == null || !runOk) {
                     Toast.makeText(this, "存档码无效或已损坏，未做任何改动",
                         Toast.LENGTH_LONG).show()
                 } else {
+                    // v4.64：确认框列各槽（码内将导入 / 本机将被覆盖）
+                    fun slotLine(slot: Int, src: Map<String, Any?>): String {
+                        val (m, b, _) = slotKeys(slot)
+                        val v = (src[m] as? String)?.takeIf { it.isNotEmpty() }
+                            ?: (src[b] as? String)?.takeIf { it.isNotEmpty() }
+                        val name = if (slot == SaveLogic.SLOT_SEED) "种子局"
+                            else Game.MODE_NAMES[slot]
+                        if (v == null) return "$name：无"
+                        val probe = Game()
+                        return if (probe.deserialize(v))
+                            "$name：第 ${probe.floor} 层 · Lv.${probe.level}"
+                        else "$name：损坏"
+                    }
+                    val lines = (0 until SaveLogic.SLOT_COUNT).joinToString("\n") { slot ->
+                        "· ${slotLine(slot, entries)}（本机 ${slotLine(slot, prefs.all)}）"
+                    }
                     AlertDialog.Builder(this)
                         .setTitle("覆盖本机档案？")
-                        .setMessage("存档码校验通过（${entries.size} 项档案）。" +
-                            "确认后本机档案将被整体替换并重启游戏。")
+                        .setMessage("存档码校验通过（${entries.size} 项档案）。\n" +
+                            "将导入的进行中对局（括号内为将被覆盖的本机进度）：\n$lines\n" +
+                            "确认后本机档案将被整体替换并重启游戏（替换前自动留一份可恢复备份）。")
                         .setPositiveButton("覆盖导入") { _, _ -> applyImportedSave(entries) }
                         .setNegativeButton("取消", null)
                         .show()
@@ -4852,20 +4949,38 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** v4.12：导入落盘——整仓清空后逐键写入并 commit（同步落盘防重启丢写），随即重启。 */
+    /** v4.64：导入落盘——先把本机档案打包成备份码存入独立 prefs 仓
+     *  （dungeon_import_backup，可恢复），再整仓替换 commit 并复核关键槽；
+     *  commit 失败/复核不过则用备份码回滚，原档案保持可读。 */
     private fun applyImportedSave(entries: Map<String, Any>) {
-        val e = prefs.edit().clear()
-        for ((k, v) in entries) {
-            when (v) {
-                is Int -> e.putInt(k, v)
-                is Long -> e.putLong(k, v)
-                is Boolean -> e.putBoolean(k, v)
-                is Float -> e.putFloat(k, v)
-                is String -> e.putString(k, v)
+        val backupPrefs = getSharedPreferences("dungeon_import_backup", Context.MODE_PRIVATE)
+        val backupCode = SaveCode.encode(prefs.all)
+        backupPrefs.edit().putString("backup_code", backupCode)
+            .putLong("backup_ms", System.currentTimeMillis()).commit()
+        fun writeAll(src: Map<String, Any>): Boolean {
+            val e = prefs.edit().clear()
+            for ((k, v) in src) {
+                when (v) {
+                    is Int -> e.putInt(k, v)
+                    is Long -> e.putLong(k, v)
+                    is Boolean -> e.putBoolean(k, v)
+                    is Float -> e.putFloat(k, v)
+                    is String -> e.putString(k, v)
+                }
             }
+            return e.commit()
         }
-        e.commit()
-        Toast.makeText(this, "导入成功，正在重启…", Toast.LENGTH_LONG).show()
+        val ok = writeAll(entries) && entries.all { (k, v) ->
+            !k.startsWith("run_v4") || prefs.getString(k, null) == v
+        }
+        if (!ok) {
+            val restore = SaveCode.decode(backupCode)
+            if (restore != null) writeAll(restore)
+            Toast.makeText(this, "导入写入失败，已恢复本机原档案，未做改动",
+                Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "导入成功，正在重启…（原档案已留备份）", Toast.LENGTH_LONG).show()
         recreate()
     }
 
@@ -5292,7 +5407,11 @@ class MainActivity : Activity() {
             goldPill.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
         }
         prevGold = game.gold
-        weaponGlyph.text = Game.WP_GLYPH[game.weapon.type]
+        run { val k = "${game.weapon.type}/${game.weapon.rarity}/${game.weapon.enhanceLv}"
+            if (k != weaponGlyphKey) { weaponGlyphKey = k; weaponGlyph.removeAllViews()
+                weaponGlyph.addView(itemIconView(game.weapon, null).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }) } }
         // v1.7.7：槽内只放短名+伤害（完整 describe 仍在宝箱/掉落卡里用），槽底半透明
         // v1.8：伤害数含锻造乘区与咪噜祝福·蛮力，锻造等级以「锻造 +N」标注
         val shownDmg = (game.weapon.approxDamage(game.level) * game.forgeDamageMul() *
@@ -5324,7 +5443,7 @@ class MainActivity : Activity() {
             subWeaponSlot.visibility = View.GONE
         } else {
             subWeaponSlot.visibility = View.VISIBLE
-            subWeaponText.text = "⇄ ${Game.WP_GLYPH[sub.type]} ${Game.WP_NAMES[sub.type]}" +
+            subWeaponText.text = "⇄ ${Game.WP_NAMES[sub.type]}" +
                 (if (sub.enhanceLv > 0) " +${sub.enhanceLv}" else "") +
                 " · 耐${sub.durability}/${sub.durabilityMax()}"
             subWeaponText.setTextColor(Game.RARITY_COLORS[sub.rarity])
@@ -6082,11 +6201,9 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
             })
         }
-        card.addView(TextView(this).apply {
-            text = Game.WP_GLYPH[w.type]
-            textSize = UiKit.textGlyph
-            gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, 0)
+        card.addView(itemIconView(w, null).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(52), dp(52)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(2) }
         })
         card.addView(TextView(this).apply {
             text = w.displayName()
@@ -6130,7 +6247,7 @@ class MainActivity : Activity() {
     /** v4.60 防具图形图标（用户指定：不要文字当图标）：Canvas 画 DropIcons
      *  品质框 + 槽位轮廓（头盔/胸甲/护腿/战靴），与地面掉落/背包同源；
      *  空槽画灰框轮廓。contentDescription 给 TalkBack 槽位名。 */
-    private fun armorIconView(slot: Int, rarity: Int, setId: Int, sizeDp: Int): View =
+    private fun armorIconView(slot: Int, rarity: Int, setId: Int, sizeDp: Int, forgeLv: Int = 0): View =
         object : View(this) {
             init {
                 contentDescription = Game.SLOT_NAMES[slot]
@@ -6140,7 +6257,7 @@ class MainActivity : Activity() {
                 val s = minOf(width, height).toFloat() * 0.86f
                 DropIcons.drawFrame(canvas, width / 2f, height / 2f, s,
                     rarity.coerceAtLeast(0), setId, 0f)
-                DropIcons.drawArmorShape(canvas, width / 2f, height / 2f, s, slot)
+                DropIcons.drawArmorShape(canvas, width / 2f, height / 2f, s, slot, rarity, setId, forgeLv)
             }
         }
 
@@ -6169,7 +6286,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
             })
         }
-        card.addView(armorIconView(p.slot, p.rarity, p.setId, 56))   // v4.60 图形图标
+        card.addView(armorIconView(p.slot, p.rarity, p.setId, 56, p.forgeLv))   // v4.60 图形图标
         card.addView(TextView(this).apply {
             text = p.displayName()
             textSize = UiKit.textSmall
@@ -6418,8 +6535,8 @@ class MainActivity : Activity() {
             content.removeViews(1, content.childCount - 1)
             val sw = game.shopWeapon
             if (sw != null && !game.shopWeaponSold) {
-                content.addView(shopButton(
-                    "⚔ ${sw.displayName()} — ${game.shopPrice(game.shopWeaponPrice)} 金币\n${sw.describe(game.level)}",
+                content.addView(gearShopRow(sw, null,
+                    "${sw.displayName()} — ${game.shopPrice(game.shopWeaponPrice)} 金币\n${sw.describe(game.level)}",
                     dimmed = game.gold < game.shopPrice(game.shopWeaponPrice)
                 ) {
                     val msg = game.buyFromShop(0)
@@ -6446,8 +6563,8 @@ class MainActivity : Activity() {
             // v2.7：商店防具货位（买下直接穿上，旧件掉在脚下；行内标注当前同槽件便于对比）
             val sa = game.shopArmor
             if (sa != null && !game.shopArmorSold) {
-                content.addView(shopButton(
-                    "🛡 ${sa.displayName()} — ${game.shopPrice(game.shopArmorPrice)} 金币（防具）\n${sa.describe()}\n当前${Game.SLOT_NAMES[sa.slot]}：${game.armorPieces[sa.slot]?.describe() ?: "（空）"}",
+                content.addView(gearShopRow(null, sa,
+                    "${sa.displayName()} — ${game.shopPrice(game.shopArmorPrice)} 金币（防具）\n${sa.describe()}\n当前${Game.SLOT_NAMES[sa.slot]}：${game.armorPieces[sa.slot]?.describe() ?: "（空）"}",
                     dimmed = game.gold < game.shopPrice(game.shopArmorPrice)
                 ) {
                     val msg = game.buyFromShop(4)
@@ -6541,16 +6658,21 @@ class MainActivity : Activity() {
             for ((idx, good) in game.blackGoods.withIndex()) {
                 if (good.sold) continue
                 val label = when (good.kind) {
-                    Game.BM_WEAPON -> "⚔ ${good.weapon!!.displayName()} — ${good.price} 金币（传说武器）\n${good.weapon!!.describe(game.level)}"
-                    Game.BM_ARMOR -> "🛡 ${good.armor!!.displayName()} — ${good.price} 金币（史诗防具）\n${good.armor!!.describe()}\n当前${Game.SLOT_NAMES[good.armor!!.slot]}：${game.armorPieces[good.armor!!.slot]?.describe() ?: "（空）"}"
+                    Game.BM_WEAPON -> "${good.weapon!!.displayName()} — ${good.price} 金币（传说武器）\n${good.weapon!!.describe(game.level)}"
+                    Game.BM_ARMOR -> "${good.armor!!.displayName()} — ${good.price} 金币（史诗防具）\n${good.armor!!.describe()}\n当前${Game.SLOT_NAMES[good.armor!!.slot]}：${game.armorPieces[good.armor!!.slot]?.describe() ?: "（空）"}"
                     Game.BM_MODS -> "🔩 改装件【${Game.MOD_NAMES[good.mod1]}】+【${Game.MOD_NAMES[good.mod2]}】 — ${good.price} 金币（两件）\n${Game.MOD_DESC[good.mod1]} / ${Game.MOD_DESC[good.mod2]}"
                     else -> "🧫 ${Game.ELIX_NAMES[Game.ELIX_BIG]} — ${good.price} 金币（大药剂，现有 ${game.elixirCount(Game.ELIX_BIG)}/${game.elixirCap(Game.ELIX_BIG)} 瓶）\n${Game.ELIX_DESC[Game.ELIX_BIG]}"
                 }
-                content.addView(shopButton(label, dimmed = game.gold < good.price) {
+                val buyAction = {
                     val msg = game.buyFromBlackMarket(idx)
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     refresh()
-                })
+                }
+                if (good.kind == Game.BM_WEAPON || good.kind == Game.BM_ARMOR)
+                    content.addView(gearShopRow(good.weapon, good.armor, label,
+                        dimmed = game.gold < good.price, onClick = buyAction))
+                else
+                    content.addView(shopButton(label, dimmed = game.gold < good.price, onClick = buyAction))
             }
             if (content.childCount == 2) {
                 content.addView(TextView(this).apply {
@@ -6592,6 +6714,12 @@ class MainActivity : Activity() {
         private val btnBox = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
         }
+        // v4.64：装备图标行（铁匠防具强化/洗练、诅咒箱二选一等节点用图形图标）
+        private val iconRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+        }
         // v4.14：按钮区套滚动容器——献祭祭坛选件最多 12 个按钮，小屏不溢出；
         // 选项少时 WRAP_CONTENT 高度与旧版一致（node() 按选项数封顶）
         private val btnScroll = ScrollView(this@MainActivity).apply { addView(btnBox) }
@@ -6600,6 +6728,7 @@ class MainActivity : Activity() {
         init {
             val panel = dialogPanel()
             panel.addView(dialogTitle(title))
+            panel.addView(iconRow)
             panel.addView(lineView)
             panel.addView(btnScroll)
             dialog = panelDialog(panel)
@@ -6609,6 +6738,7 @@ class MainActivity : Activity() {
         }
 
         fun node(line: String, vararg opts: Pair<String, () -> Unit>) {
+            iconRow.visibility = View.GONE; iconRow.removeAllViews()
             lineView.text = line
             btnBox.removeAllViews()
             for ((label, fn) in opts) btnBox.addView(dialogJellyButton(label) { fn() })
@@ -6618,6 +6748,16 @@ class MainActivity : Activity() {
                     (resources.displayMetrics.heightPixels * 0.50f).toInt())
                 else ViewGroup.LayoutParams.WRAP_CONTENT)
             btnScroll.scrollTo(0, 0)
+        }
+
+        /** v4.64：带装备图形图标的节点（图标在台词上方横排）。 */
+        fun nodeWithIcons(line: String, icons: List<View>,
+                          vararg opts: Pair<String, () -> Unit>) {
+            node(line, *opts)
+            if (icons.isNotEmpty()) {
+                iconRow.visibility = View.VISIBLE
+                for (v in icons) iconRow.addView(v)
+            }
         }
 
         fun close() {
@@ -6716,7 +6856,9 @@ class MainActivity : Activity() {
                 }
             }
             opts.add("返回" to { optionsNode() })
-            talk.node(sb.toString(), *opts.toTypedArray())
+            talk.nodeWithIcons(sb.toString(),
+                game.armorPieces.filterNotNull().map { itemIconView(null, it) },
+                *opts.toTypedArray())
         }
         // v3.9：洗点节点——已分配属性点全退回未分配池（100 金币，委托免费不适用）
         var respecNode: (String?) -> Unit = {}
@@ -6820,7 +6962,9 @@ class MainActivity : Activity() {
                 }
             }
             opts.add("返回" to { optionsNode() })
-            talk.node(sb.toString(), *opts.toTypedArray())
+            talk.nodeWithIcons(sb.toString(),
+                game.armorPieces.filterNotNull().map { itemIconView(null, it) },
+                *opts.toTypedArray())
         }
         // v4.61：修理/每件强化/磨刀石节点——主副武器逐件列耐久与强化级
         var repairNode: (String?) -> Unit = {}
@@ -6863,7 +7007,10 @@ class MainActivity : Activity() {
                 }
             })
             opts.add("返回" to { optionsNode() })
-            talk.node(sb.toString(), *opts.toTypedArray())
+            talk.nodeWithIcons(sb.toString(),
+                listOfNotNull(itemIconView(game.weapon, null),
+                    game.subWeapon?.let { itemIconView(it, null) }),
+                *opts.toTypedArray())
         }
         optionsNode = {
             val mainOpt: Pair<String, () -> Unit> = if (game.forgeLevel >= 3) {
@@ -7772,7 +7919,8 @@ class MainActivity : Activity() {
         game.prepareCursedChest()
         val w = game.cursedWeapon
         val a = game.cursedArmor
-        talk.node("${StoryText.CURSED_GREET}\n\n（开箱二选一：传说武器「${w?.displayName()}」或史诗防具「${a?.displayName()}」；开箱同时唤出两名精英守卫并锁门，清完才开。不开可直接走，宝箱留着）",
+        talk.nodeWithIcons("${StoryText.CURSED_GREET}\n\n（开箱二选一：上排左=传说武器「${w?.displayName()}」、右=史诗防具「${a?.displayName()}」；开箱同时唤出两名精英守卫并锁门，清完才开。不开可直接走，宝箱留着）",
+            listOfNotNull(w?.let { itemIconView(it, null) }, a?.let { itemIconView(null, it) }),
             "取 ${w?.displayName()}" to {
                 if (game.resolveCursedChest(true) == 0) {
                     talk.node(StoryText.CURSED_OPEN_OK, "迎战守卫" to { talk.close() })
@@ -7785,6 +7933,37 @@ class MainActivity : Activity() {
             },
             "不开，离开" to { talk.close() })
         talk.show()
+    }
+
+    /** v4.64：装备货品行（图形图标 + 文案，热区 ≥56dp）——商店/黑市武器防具
+     *  不再用 ⚔/🛡 文字当图标，图标与背包/掉落同源（每件独立组合）。 */
+    private fun gearShopRow(weapon: Weapon?, armor: ArmorPiece?, label: String,
+                            dimmed: Boolean = false, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            background = UiKit.jellyBtn(this@MainActivity, UiKit.panelFillAlt,
+                UiKit.strokeDark, UiKit.textSub, baseDp = 3f)
+            setPadding(dp(8), dp(6), dp(10), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            isClickable = true; isFocusable = true
+            contentDescription = label
+            UiKit.setDimmed(this, dimmed)
+            UiKit.pressFeedback(this)
+            setOnClickListener { Sfx.play("click"); onClick() }
+        }
+        row.addView(itemIconView(weapon, armor))
+        row.addView(TextView(this).apply {
+            text = label
+            textSize = UiKit.textBody
+            setTextColor(UiKit.textMain)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(10) }
+        })
+        return row
     }
 
     private fun shopButton(label: String, dimmed: Boolean = false, onClick: () -> Unit): Button = Button(this).apply {

@@ -2080,8 +2080,8 @@ class Game(seed: Long = System.nanoTime()) {
         const val META_CRIT = 5      // 慧眼：暴击率 +1.5pt/级（满 +7.5pt，effCritChance 加项，与鹰眼镜片 +8pt 直接相加）
         val META_NAMES = arrayOf("体魄", "锋刃", "疾步", "贪婪", "底蕴", "慧眼")
         val META_MAX_LV = 5
-        /** 升级成本：下标 = 当前等级（升到下一级的价），六系同表；六系全满总耗 6×300=1800 残响。 */
-        val META_COSTS = intArrayOf(20, 35, 55, 80, 110)
+        /** 升级成本：下标 = 当前等级（升到下一级的价），六系同表；六系全满总耗 6×525=3150 残响（v4.64 加难）。升第4/5级另有层数门槛（MainActivity 残响页判定，已解锁不回收）。 */
+        val META_COSTS = intArrayOf(30, 55, 90, 140, 210)   // v4.64 天赋加难（用户指定）：20/35/55/80/110→30/55/90/140/210（+50%/+57%/+64%/+75%/+91%，一系300→525、六系1800→3150 +75%）；已解锁不回收
         // ---- v3.9：四维属性（暗黑式，本局内成长，与天赋/局外成长三条线分开）----
         // 升级每级 +3 点，暂停菜单「属性」面板随时分配；各维走既有结算漏斗作独立
         // 乘区/加项（力量→weaponHitDamage、体魄→maxHp delta 烘焙、敏捷→effCritChance
@@ -2642,7 +2642,9 @@ class Game(seed: Long = System.nanoTime()) {
         const val LEATHER_BOSS = 2              // 皮革：Boss 必掉 2
         const val ESSENCE_ELITE_CHANCE = 0.12f  // 精华：精英 12%
         const val ESSENCE_BOSS = 1              // 精华：Boss 必掉 1
-        const val MATERIAL_CAP = 999            // 单种新材料硬上限（防 farm 溢出/脏数据）
+        const val MATERIAL_CAP = 999
+        const val ORE_CAP = 9999              // v4.64：铁矿石上限（读写共用，满仓入账钳取/分解保留装备）
+        const val WHETSTONE_CAP = 999         // v4.64：磨刀石上限（读写共用，满仓购买不扣钱）            // 单种新材料硬上限（防 farm 溢出/脏数据）
         /** 合成层锁（与 v4.60 高级武器入池同口径，防具合成同锁）：史诗等效层≥6、传说≥11。 */
         fun craftFloorReq(rarity: Int): Int = when (rarity) { 3 -> 6; 4 -> 11; else -> 0 }
         // 药品配方（下标 0 药水/1 大药水/2 狂暴/3 护盾）：药草 + 附加料，100% 成功
@@ -2844,6 +2846,9 @@ class Game(seed: Long = System.nanoTime()) {
         var orbitA = 0f              // v1.12 月刃轮：当前环绕角
         var blastMul = 1f            // v3.11：爆裂弩爆炸半径倍率（觉醒爆裂弩发射时置 1.5，其余恒 1）
         var blastSplash = 0.68f       // v4.39 数值: 爆裂溅射0.6->0.68抬垫底（狂怒爆裂弩发射时置 0.95）
+        // v4.64：发射瞬间来源武器快照（快切不改在途子弹）：类型/进化/屠戮乘区/吸血率。
+        // srcType=-1 = 无来源（敌弹/宠物/炮台），命中结算只读快照不读当前武器。
+        var srcType = -1; var srcEvolved = 0; var srcSlayerMul = 1f; var srcLeechRate = 0f
         val hitIds = HashSet<Int>()
     }
 
@@ -3100,6 +3105,33 @@ class Game(seed: Long = System.nanoTime()) {
     // MainActivity 在 newRun / deserialize 之前从 prefs 写入；局外面板只在开始画面可达、
     // 局内改不了等级，故快照与实时读等价。默认全 0 = 无加成（新玩家与旧行为一致）。
     var metaLv = IntArray(META_NAMES.size)
+    // v4.64：每局独立身份（入存档尾段 parts[46]，随主/备恢复；旧档缺省空由
+    // MainActivity 首次读档分配独立编号并持久化）。runSnapshot = 开局定格的
+    // 六系+宠物五字段（11 值），null = 旧档无快照（读档按当前 prefs 兜底一次后落档）。
+    var runId: String = ""
+    var runSnapshot: IntArray? = null
+    var codexRunStart: Int = -1
+    var supplyRun: Boolean = false
+    // v4.64：累计用时（秒，入 parts[46]）：elapsedBaseSec = 此前各段累计，
+    // runStartMs = 本段起点；elapsedKnown=false = 旧档无历史时长（不以不完整时长判胜）。
+    var elapsedBaseSec: Long = 0
+    var elapsedKnown: Boolean = true
+    /** v4.64：本局身份落定（MainActivity 开局/旧档迁移调用；快照与宠物同点定格）。 */
+    fun bindRunIdentity(id: String, snapshot: IntArray?, codexStart: Int) {
+        runId = id; runSnapshot = snapshot?.copyOf(); codexRunStart = codexStart
+        if (snapshot != null && snapshot.size >= META_NAMES.size + 5) {
+            metaLv = IntArray(META_NAMES.size) { snapshot[it].coerceIn(0, META_MAX_LV) }
+            petOn = snapshot[META_NAMES.size] == 1
+            petPickLv = snapshot[META_NAMES.size + 1].coerceIn(0, PET_PICK_MAX_LV)
+            petAtkLv = snapshot[META_NAMES.size + 2].coerceIn(0, 1)
+            petEvoUnlocked = snapshot[META_NAMES.size + 3] == 1
+            petEvoForm = snapshot[META_NAMES.size + 4] == 1
+        }
+    }
+    /** v4.64：当前快照（六系+宠物五字段）现算，供开局定格/旧档迁移落档。 */
+    fun currentSnapshot(): IntArray = metaLv.copyOf() + intArrayOf(
+        if (petOn) 1 else 0, petPickLv, petAtkLv,
+        if (petEvoUnlocked) 1 else 0, if (petEvoForm) 1 else 0)
     val talents = ArrayList<Int>()
     var pendingDrafts = 0                      // 还欠几次天赋三选一
     var eventTalents: ArrayList<Int>? = null   // 当前 draft 的 3 张牌
@@ -3757,6 +3789,11 @@ class Game(seed: Long = System.nanoTime()) {
     // v3.20：本局战斗统计（结算页「本局战斗」数据行）——总输出/总承伤/最高单次，
     // 只在 damageMonster / damagePlayer / hurtDirectly 三个结算漏斗里累加。瞬时量，
     // 不入存档：newRun 归零、读档后从 0 续计（与 goldEarned 的读档口径同为近似）。
+    /** v4.64：对局输出统计统一重置（新局/读档共用，防热切换串档）。 */
+    fun resetRunStats() {
+        statDmgDealt = 0; envKills = 0; petHealTotal = 0; blastHintShown = false
+        statDmgTaken = 0; statMaxHit = 0; lastHurtT = 0f; dmgBySrc.fill(0)
+    }
     var statDmgDealt = 0
     var envKills = 0   // v4.45：借地形击杀（陷阱/爆裂桶致死，瞬时量不入档）
     var petHealTotal = 0   // v4.50：宠物治愈泡泡实际回复累计（瞬时量不入档，结算宠物贡献行）
@@ -3991,7 +4028,7 @@ class Game(seed: Long = System.nanoTime()) {
     var runStartMs = 0L              // 本局起始墙钟（newRun 定格；读档续玩在 deserialize 落定时重新定格）
     /** 本局已用时（毫秒）：墙钟差，暂停不扣除——结算页「本局用时」的口径就是真实流逝时间。 */
     fun runElapsedMs(nowMs: Long = System.currentTimeMillis()): Long =
-        if (runStartMs > 0L) max(0L, nowMs - runStartMs) else 0L
+        elapsedBaseSec * 1000 + if (runStartMs > 0L) max(0L, nowMs - runStartMs) else 0L
     /** 本局高光行（结算页用；天赋名按已选顺序去重拼，连战兜底卡伪 id 不在 talents 内、天然不入列）。 */
     fun highlightLines(nowMs: Long = System.currentTimeMillis()): List<String> =
         runHighlightLines(eliteKills, bossKills, chestsOpened, potionsDrunk, eventsUsed,
@@ -4164,10 +4201,12 @@ class Game(seed: Long = System.nanoTime()) {
         // v3.7：死因与本局高光整局重置；用时从开局墙钟起算
         deathCause = ""; deathFloor = 0; lethalSource = ""; deathDmg = 0; lethalDmg = 0; takenByCat.fill(0); recentHits.clear()
         // v3.20：战斗统计与受击方向整局重置（瞬时量，不入存档）
-        statDmgDealt = 0; envKills = 0; petHealTotal = 0; blastHintShown = false; statDmgTaken = 0; statMaxHit = 0; lastHurtT = 0f; dmgBySrc.fill(0)   // v4.7：构成同步归零
+        resetRunStats()   // v4.64：统一重置（原 v4.7 构成同步归零并入）
         eliteKills = 0; bossKills = 0; chestsOpened = 0; potionsDrunk = 0; eventsUsed = 0
         combo = 0; comboT = 0f; maxCombo = 0   // v4.2：连击与高光计数同口径重置
         perfectDodges = 0; perfectDodgeThisRoll = false   // v4.58：完美闪避同口径重置
+        elapsedBaseSec = 0; elapsedKnown = true   // v4.64：新局计时从零且完整
+        supplyRun = false   // v4.64：补给标记随局走（MainActivity 发放后置位入档）
         runStartMs = System.currentTimeMillis()
         // v2.9：连战状态整局重置（第 1 轮、未杀 Boss、非间歇）；竞技场 floor 恒 1，
         // 试炼/变异/密室在本模式天然关闭（不走 generateFloor，相关字段保持上面的重置值）
@@ -7104,6 +7143,9 @@ class Game(seed: Long = System.nanoTime()) {
             val pr = Projectile(px, py, vx, vy, baseDmg, true, life = life,
                 pierce = pierce, effect = w.type, crit = w.crit, split = splitAll, kind = kind)
             pr.bounce = bounceT
+            pr.srcType = w.type; pr.srcEvolved = w.evolved
+            pr.srcSlayerMul = affixSlayerMul(w)
+            pr.srcLeechRate = effModLeechRate(w) + effAffixLeechRate(w)
             return pr
         }
         when (w.type) {
@@ -7336,11 +7378,19 @@ class Game(seed: Long = System.nanoTime()) {
 
     fun damageMonster(m: Monster, rawDmg: Int, fromAngle: Float, kbPower: Float,
                       critChance: Int = 0, effectType: Int = -1, effectBase: Int = 0,
-                      fromTalent: Boolean = false, src: Int = -1) {
+                      fromTalent: Boolean = false, src: Int = -1,
+                      srcType: Int = -2, srcEvolved: Int = -1,
+                      srcSlayerMul: Float = -1f, srcLeechRate: Float = -1f) {
+        // v4.64：来源武器快照——srcType=-2 表示调用方未给快照（近战/技能等即时
+        // 结算）按当前武器现算；投射物/分裂/溅射/连锁传发射快照，快切不改在途伤害。
+        val snapType = if (srcType == -2) weapon.type else srcType
+        val snapEvolved = if (srcEvolved < 0) weapon.evolved else srcEvolved
+        fun snapEvoOn(t: Int) = snapType == t && snapEvolved == 1
+        fun snapEvoBOn(t: Int) = snapType == t && snapEvolved == 2
         // v3.14：词条·屠戮——只认玩家武器直击（!fromTalent：连锁/溅射/盟友/荆棘反弹等衍生
         // 伤害不吃），对精英/Boss 在扣防前按当前武器词条乘区放大（与同函数内吸血读 weapon
         // 同口径：投射物飞行中换不了武器）。普通怪恒 ×1.0、数值不变。
-        val slayerMul = if (!fromTalent && (m.elite || m.isBoss)) affixSlayerMul(weapon) else 1f
+        val slayerMul = if (!fromTalent && (m.elite || m.isBoss)) (if (srcSlayerMul >= 0f) srcSlayerMul else affixSlayerMul(weapon)) else 1f
         // v3.25：天赋·弑君者——只认玩家直击对 Boss 的独立乘区（与屠戮并列连乘；精英不吃）
         val bossHunterMul = if (!fromTalent && m.isBoss && hasTalent(T_BOSSHUNTER)) 1f + BOSSHUNTER_DMG else 1f
         // v4.8：刺客专属·先手——只认玩家直击对满血目标的独立乘区（衍生伤害不吃，同弑君者口径）
@@ -7350,7 +7400,7 @@ class Game(seed: Long = System.nanoTime()) {
         // v4.10：潜行怪受击显形（护盾全额吸收也算被摸到，同 hurtAgoT 口径）
         if (m.type == M_STALKER) m.revealedT = max(m.revealedT, STALKER_REVEAL_ON_HIT)
         // v4.4 狂怒冰杖·极寒：命中已减速目标时伤害 +30%（A 形态是概率冻结+碎冰）
-        val iceBMul = if (effectType == WP_ICE && evoBOn(WP_ICE) && m.slowT > 0f) 1.3f else 1f
+        val iceBMul = if (effectType == WP_ICE && snapEvoBOn(WP_ICE) && m.slowT > 0f) 1.3f else 1f
         // v4.57：伤害浮动改百分比（代码审查顺延项）——旧扣防后固定 +0..2 与伤害量
         // 脱节（小伤相对浮动大、大伤无浮动）；新 ±5% 前置乘区后、扣防前，
         // +1 保留旧均值补偿（评审团 4/5 定案：不保均值则小伤均值 -16.7% 超帽）。
@@ -7410,7 +7460,7 @@ class Game(seed: Long = System.nanoTime()) {
         // v1.15：吸血核心——按护盾吸收后的实际伤害入池；只累加不直接改 hp，
         // update 里每 0.1s 最多结算一次（散射弩一发多命中也不会瞬间回满）。
         // 此处可能在投射物迭代中，只动标量池、不碰任何集合，守 v1.7.8 CME 纪律。
-        if (dmg > 0) leechPool += dmg * (effModLeechRate(weapon) + effAffixLeechRate(weapon))   // v2.3：经 effMod* 助手（含改装大师放大；无吸血核心时为 0）；v3.14：词条·汲血同路相加（无词条恒 0）
+        if (dmg > 0) leechPool += dmg * (if (srcLeechRate >= 0f) srcLeechRate else effModLeechRate(weapon) + effAffixLeechRate(weapon))   // v2.3：经 effMod* 助手（含改装大师放大；无吸血核心时为 0）；v3.14：词条·汲血同路相加（无词条恒 0）
         // v1.8：Boss 半血台词（一次性，日志浮条不打断战斗；v3.17：回声分身不播本体台词）
         if (m.isBoss && !m.isEcho && !m.halfLineShown && m.hp in 1..m.maxHp / 2) {
             m.halfLineShown = true
@@ -7444,10 +7494,10 @@ class Game(seed: Long = System.nanoTime()) {
         // 武器附带效果（冰缓 / 毒伤 / v1.12 雷电法杖电弧跳跃），effectBase 为本次命中基准伤害
         when (effectType) {
             WP_ICE -> {
-                m.slowT = max(m.slowT, if (evoBOn(WP_ICE)) 2.6f else 1.6f)   // v4.4 狂怒冰杖减速更久
+                m.slowT = max(m.slowT, if (snapEvoBOn(WP_ICE)) 2.6f else 1.6f)   // v4.4 狂怒冰杖减速更久
                 // v3.11：觉醒冰杖——命中 25% 冻结 0.8s（复用现行 freezeT 定身：冻结中
                 // 不动、受击走碎冰加伤并解冻，与天赋寒霜叠层共用同一字段不另起系统）
-                if (evoOn(WP_ICE) && m.freezeT <= 0f && rnd.nextFloat() < 0.25f) {
+                if (snapEvoOn(WP_ICE) && m.freezeT <= 0f && rnd.nextFloat() < 0.25f) {
                     m.freezeT = 0.8f
                     floaters.add(FloatText(m.fx, m.fy - m.radius - 0.5f, 0.7f, "冻结！", 0xFFBDEBFF.toInt(), true))
                     spawnParticle(m.fx, m.fy, 0xFFBDEBFF.toInt(), 6, 2f)
@@ -7456,14 +7506,14 @@ class Game(seed: Long = System.nanoTime()) {
             WP_POISON -> {
                 // v3.11：武器毒按层计（poisonLayers，与天赋叠毒分开）：普通毒弩封顶 1 层
                 //（与旧口径逐值一致），觉醒毒弩 2 层，层数线性放大毒伤基准
-                val cap = if (evoOn(WP_POISON)) 2 else 1
+                val cap = if (snapEvoOn(WP_POISON)) 2 else 1
                 m.poisonLayers = min(cap, m.poisonLayers + 1)
                 // v4.4 狂怒毒弩·猛毒：单层毒伤 +90%、毒效 4.5s（A 形态是叠 2 层）
-                m.poisonT = if (evoBOn(WP_POISON)) 4.5f else 3f
+                m.poisonT = if (snapEvoBOn(WP_POISON)) 4.5f else 3f
                 m.poisonDps = max(m.poisonDps, effectBase * 0.45f * m.poisonLayers *
-                    if (evoBOn(WP_POISON)) 1.9f else 1f)
+                    if (snapEvoBOn(WP_POISON)) 1.9f else 1f)
             }
-            WP_THUNDER -> staffChain(m, effectBase, fromAngle)
+            WP_THUNDER -> staffChain(m, effectBase, fromAngle, snapType, snapEvolved)
         }
         // 天赋元素附魔（连锁闪电的二次伤害不再触发，避免无限连锁）
         if (!fromTalent) applyTalentEffects(m, dmg, fromAngle)
@@ -7483,7 +7533,7 @@ class Game(seed: Long = System.nanoTime()) {
         }
         // v4.13：熟练归属——致死来源为武器（含链/溅射等武器衍生）记当时主武器型；
         // 技能/天赋/宠物/盟友致死不记（resolvedSrc 与伤害构成同一归属口径）
-        if (m.hp <= 0) killMonster(m, if (resolvedSrc == SRC_WEAPON) weapon.type else -1)
+        if (m.hp <= 0) killMonster(m, if (resolvedSrc == SRC_WEAPON) snapType else -1)   // v4.64 熟练归发射武器
     }
 
     /**
@@ -7651,14 +7701,16 @@ class Game(seed: Long = System.nanoTime()) {
      * 本函数在 damageMonster 内被调用（可能处于投射物迭代中）：只读 monsters 快照式筛选、
      * 只往 zapFx（表现层独立列表）追加，不直接增删投射物/怪物集合，沿用 v1.7.8 纪律。
      */
-    private fun staffChain(src: Monster, baseDmg: Int, fromAngle: Float) {
+    private fun staffChain(src: Monster, baseDmg: Int, fromAngle: Float, snapType: Int = -2, snapEvolved: Int = -1) {
+        val evoB = if (snapType == -2) evoBOn(WP_THUNDER) else snapType == WP_THUNDER && snapEvolved == 2
+        val evoA = if (snapType == -2) evoOn(WP_THUNDER) else snapType == WP_THUNDER && snapEvolved == 1
         if (baseDmg <= 0) return
         var from = src
         val hitIds = hashSetOf(src.id)
         // v4.4 狂怒雷电·集束雷：仍 2 段但衰减更缓（65% / 30%）；A 形态是 3 段（50/25/12.5）
-        var mul = if (evoBOn(WP_THUNDER)) 0.65f else 0.5f
+        var mul = if (evoB) 0.65f else 0.5f
         // v3.11：觉醒雷电法杖跳数 2 → 3（衰减口径不变：50% / 25% / 12.5%，每段减半）
-        repeat(if (evoOn(WP_THUNDER)) 3 else 2) {
+        repeat(if (evoA) 3 else 2) {
             val next = monsters.filter { it.roomCell == src.roomCell && it.id !in hitIds &&
                 hypot(it.fx - from.fx, it.fy - from.fy) <= CHAIN_RANGE }
                 .minByOrNull { hypot(it.fx - from.fx, it.fy - from.fy) } ?: return
@@ -7666,9 +7718,9 @@ class Game(seed: Long = System.nanoTime()) {
             zapFx.add(ZapFx(from.fx, from.fy, next.fx, next.fy, 0.18f))
             spawnParticle(next.fx, next.fy, 0xFFFFF59E.toInt(), 4, 2f)
             floaters.add(FloatText(next.fx, next.fy - next.radius - 0.4f, 0.6f, "⚡跳跃", 0xFFFFF59E.toInt(), false))
-            damageMonster(next, max(1, (baseDmg * mul).toInt()), fromAngle, 0f, 0, -1, 0, fromTalent = true, src = SRC_WEAPON)   // v4.7：雷电法杖链归武器
+            damageMonster(next, max(1, (baseDmg * mul).toInt()), fromAngle, 0f, 0, -1, 0, fromTalent = true, src = SRC_WEAPON, srcType = snapType, srcEvolved = snapEvolved, srcSlayerMul = 1f, srcLeechRate = 0f)   // v4.7：雷电法杖链归武器
             from = next
-            mul = if (evoBOn(WP_THUNDER)) 0.30f else mul * 0.5f
+            mul = if (evoB) 0.30f else mul * 0.5f
         }
     }
 
@@ -7677,7 +7729,7 @@ class Game(seed: Long = System.nanoTime()) {
      * 溅射以 fromTalent=true 结算（不触发天赋连锁/荆棘递归）；遍历 monsters 的筛选副本，
      * killMonster 对 monsters 的修改不影响投射物迭代（投射物增删仍只走 dead/pending 队列）。
      */
-    private fun explodeAt(x: Float, y: Float, dmg: Int, primary: Monster?, radius: Float = BLAST_RADIUS, splash: Float = 0.6f) {
+    private fun explodeAt(x: Float, y: Float, dmg: Int, primary: Monster?, radius: Float = BLAST_RADIUS, splash: Float = 0.6f, snapType: Int = -2, snapEvolved: Int = -1) {
         sfx("hit")
         spawnFx(FxSpecs.FX_EXPLOSION, x, y, worldW = 2.6f * (radius / BLAST_RADIUS))
         spawnParticle(x, y, 0xFFFF8A3B.toInt(), 10, 2.6f)
@@ -7685,7 +7737,7 @@ class Game(seed: Long = System.nanoTime()) {
             hypot(it.fx - x, it.fy - y) <= radius + it.radius }
         for (t in targets) {
             if (!monsters.contains(t)) continue
-            damageMonster(t, max(1, (dmg * splash).toInt()), atan2(t.fy - y, t.fx - x), 2.5f, 0, -1, 0, fromTalent = true, src = SRC_WEAPON)   // v4.7：爆裂溅射归武器
+            damageMonster(t, max(1, (dmg * splash).toInt()), atan2(t.fy - y, t.fx - x), 2.5f, 0, -1, 0, fromTalent = true, src = SRC_WEAPON, srcType = snapType, srcEvolved = snapEvolved, srcSlayerMul = 1f, srcLeechRate = 0f)   // v4.7：爆裂溅射归武器
         }
         // v2.6：爆炸波及伪装墙 → 一并震碎（发现密室的第三条路径）
         if (secretWallX >= 0 && !secretFound &&
@@ -9342,13 +9394,13 @@ class Game(seed: Long = System.nanoTime()) {
                     // v2.6：玩家投射物命中伪装墙 → 墙碎开（发现密室的远程路径）；
                     // 回旋镖照旧返航、爆裂弩照旧在落点引爆，其余投射物就此消亡
                     breakSecretWall(p.fx.toInt(), p.fy.toInt())
-                    if (p.kind == 3) { explodeAt(p.fx, p.fy, p.dmg, null, BLAST_RADIUS * p.blastMul, p.blastSplash); kill = true }
+                    if (p.kind == 3) { explodeAt(p.fx, p.fy, p.dmg, null, BLAST_RADIUS * p.blastMul, p.blastSplash, p.srcType, p.srcEvolved); kill = true }
                     else if (p.kind == 1 && p.phase == 0) { p.phase = 1; p.hitIds.clear() }
                     else kill = true
                 } else if (p.kind == 1 && p.phase == 0) {
                     p.phase = 1; p.hitIds.clear()   // 撞墙提前返航
                 } else if (p.kind == 3 && p.fromPlayer) {
-                    explodeAt(p.fx, p.fy, p.dmg, null, BLAST_RADIUS * p.blastMul, p.blastSplash)   // v1.12 爆裂弩：撞墙在落点爆炸（v3.11 半径倍率）
+                    explodeAt(p.fx, p.fy, p.dmg, null, BLAST_RADIUS * p.blastMul, p.blastSplash, p.srcType, p.srcEvolved)   // v1.12 爆裂弩：撞墙在落点爆炸（v3.11 半径倍率）
                     kill = true
                 } else if (p.fromPlayer && p.kind == 0 && p.bounce > 0) {
                     // 天赋反弹：按轴判定反弹方向，退回上一位置继续飞
@@ -9370,7 +9422,7 @@ class Game(seed: Long = System.nanoTime()) {
                     hypot(it.x + 0.5f - p.fx, it.y + 0.5f - p.fy) <= 0.5f }
                 if (hitBarrel != null) {
                     breakBarrel(hitBarrel)
-                    if (p.kind == 3) { explodeAt(p.fx, p.fy, p.dmg, null, BLAST_RADIUS * p.blastMul, p.blastSplash); kill = true }   // v1.12 爆裂弩（v3.11 半径倍率）
+                    if (p.kind == 3) { explodeAt(p.fx, p.fy, p.dmg, null, BLAST_RADIUS * p.blastMul, p.blastSplash, p.srcType, p.srcEvolved); kill = true }   // v1.12 爆裂弩（v3.11 半径倍率）
                     else if (p.kind != 1 && p.pierce <= 0) kill = true
                 }
             }
@@ -9385,20 +9437,23 @@ class Game(seed: Long = System.nanoTime()) {
                     // 无暴击无状态、不吃直击乘区）；其余玩家弹口径不变
                     if (p.kind == 5) damageMonster(hit, p.dmg, angle, 1.0f, 0, -1, 0, fromTalent = true, src = SRC_PET)   // v4.7：团子泡泡归宠物
                     else if (p.kind == 6) damageMonster(hit, p.dmg, angle, 1.0f, 0, -1, 0, fromTalent = true, src = SRC_SKILL)   // v4.15：炮台弹归技能（不记武器熟练）
-                    else damageMonster(hit, p.dmg, angle, 3.5f, p.crit, p.effect, p.dmg)
+                    else damageMonster(hit, p.dmg, angle, 3.5f, p.crit, p.effect, p.dmg, srcType = p.srcType, srcEvolved = p.srcEvolved, srcSlayerMul = p.srcSlayerMul, srcLeechRate = p.srcLeechRate)
                     // 传说武器：命中分裂出两发小弹（不再二次分裂）
                     // v1.7.8：迭代中只进暂存队列，循环结束后统一并入（直接 add 会 CME）
                     if (wasSplit && monsters.contains(hit)) {
                         for (s in intArrayOf(-1, 1)) {
                             val a = angle + s * 0.38f
-                            pendingProjectiles.add(Projectile(hit.fx, hit.fy, cos(a) * WP_SPEED[WP_PISTOL],
+                            val sp = Projectile(hit.fx, hit.fy, cos(a) * WP_SPEED[WP_PISTOL],
                                 sin(a) * WP_SPEED[WP_PISTOL], max(1, p.dmg / 2), true, life = 0.5f,
-                                effect = p.effect, crit = p.crit))
+                                effect = p.effect, crit = p.crit)
+                            sp.srcType = p.srcType; sp.srcEvolved = p.srcEvolved
+                            sp.srcSlayerMul = p.srcSlayerMul; sp.srcLeechRate = p.srcLeechRate
+                            pendingProjectiles.add(sp)
                         }
                     }
                     when {
                         // v1.12 爆裂弩：命中即在怪身处爆炸（溅射走 explodeAt，伤害不直接增删投射物集合）
-                        p.kind == 3 -> { explodeAt(hit.fx, hit.fy, p.dmg, hit, BLAST_RADIUS * p.blastMul, p.blastSplash); kill = true }
+                        p.kind == 3 -> { explodeAt(hit.fx, hit.fy, p.dmg, hit, BLAST_RADIUS * p.blastMul, p.blastSplash, p.srcType, p.srcEvolved); kill = true }
                         // v1.12 月刃轮：命中不消耗穿透、不消亡，靠 life 到期回收
                         p.kind == 2 -> { }
                         p.pierce > 0 -> p.pierce--
@@ -11150,6 +11205,7 @@ class Game(seed: Long = System.nanoTime()) {
 
     /** 铁匠买磨刀石：0=成功 1=金币不够。 */
     fun buyWhetstone(): Int {
+        if (whetstones >= WHETSTONE_CAP) { say("磨刀石已满（$WHETSTONE_CAP），不扣钱。"); return 2 }
         if (gold < WHETSTONE_PRICE) return 1
         gold -= WHETSTONE_PRICE; whetstones++
         sfx("coin")
@@ -11172,9 +11228,11 @@ class Game(seed: Long = System.nanoTime()) {
     /** 获得铁矿石收口（精英/Boss/补给箱/分解共用；v4.62 合成同池）。 */
     fun gainOre(n: Int, source: String) {
         if (n <= 0) return
-        ironOre += n
-        say("$source：获得铁矿石 ×$n（现有 $ironOre，铁匠强化/合成材料）。")
-        floaters.add(FloatText(fx, fy - 1.0f, 0.9f, "⛏ 铁矿石 +$n", 0xFFC9B18C.toInt(), true))
+        if (ironOre >= ORE_CAP) { say("$source：铁矿石已满（$ORE_CAP），不再入账。"); return }
+        val gained = min(n, ORE_CAP - ironOre)
+        ironOre += gained
+        say("$source：获得铁矿石 ×$gained（现有 $ironOre，铁匠强化/合成材料）。")
+        floaters.add(FloatText(fx, fy - 1.0f, 0.9f, "⛏ 铁矿石 +$gained", 0xFFC9B18C.toInt(), true))
     }
 
     /** 背包单件分解为铁矿石：武器/防具按品质 1..5 颗（定值不掷点）；武器改装件
@@ -11182,6 +11240,7 @@ class Game(seed: Long = System.nanoTime()) {
     fun backpackDecomposeOre(idx: Int): Int {
         val e = backpack.getOrNull(idx) ?: return 0
         val rarity = e.weapon?.rarity ?: e.armor?.rarity ?: return 0
+        if (ironOre >= ORE_CAP) { say("铁矿石已满（$ORE_CAP），分解取消、装备保留。"); return -1 }   // v4.64 满仓不丢装备
         if (e.weapon != null) stripModsToBag(e.weapon!!)
         backpack.removeAt(idx)
         val n = rarity + 1
@@ -11435,7 +11494,7 @@ class Game(seed: Long = System.nanoTime()) {
         sfx("levelup")
         when (id) {
             QUEST_VETERAN -> {
-                val room = 9 - potions
+                val room = (potionCap() - potions).coerceAtLeast(0)   // v4.64 动态上限
                 val given = min(2, max(0, room))
                 potions += given
                 val overflowGold = (2 - given) * 15
@@ -11964,6 +12023,20 @@ class Game(seed: Long = System.nanoTime()) {
         // ——存档版本不升（仍 v14）：45 段旧档无此段，deserialize 缺省全 0（零迁移）。
         sb.append(';').append("${if (herbalistMet) 1 else 0},$herbalistMeetings," +
             "${if (storytellerMet) 1 else 0},$storytellerMeetings,$herbalistStockMask")
+        // v4.64：尾部本局身份段（parts[46]：runId,快照11值'.'连,codexRunStart,补给标记,
+        // 累计用时秒,时长完整标记,武器箱候选'/'连,防具卡编码,防具卡下标）——存档版本
+        // 不升（仍 v14）：46 段旧档无此段，deserialize 缺省旧档口径（无身份/时长不完整）。
+        // 武器箱三选一待选时候选原样入档（附赠收益已在开箱发放、读档不重发不重抽）。
+        val chestPending = pendingEvent == EV_WEAPON_CHEST && !eventWeapons.isNullOrEmpty()
+        sb.append(';').append(
+            "${runId.ifEmpty { "-" }}," +
+            "${runSnapshot?.joinToString(".") ?: "-"},$codexRunStart," +
+            "${if (supplyRun) 1 else 0},${runElapsedMs() / 1000}," +
+            "${if (elapsedKnown) 1 else 0}," +
+            if (chestPending)
+                "${eventWeapons!!.joinToString("/") { it.encode() }}," +
+                "${eventArmor?.encode() ?: "-"},$eventArmorSlot"
+            else "-,-,-1")
         return sb.toString()
     }
 
@@ -12747,7 +12820,7 @@ class Game(seed: Long = System.nanoTime()) {
                 val mf = parts[43].split(",")
                 if (mf.size < 2) bad()
                 nIronOre = mf[0].toInt(); nWhetstones = mf[1].toInt()
-                if (nIronOre !in 0..9999 || nWhetstones !in 0..999) bad()
+                if (nIronOre !in 0..ORE_CAP || nWhetstones !in 0..WHETSTONE_CAP) bad()
             }
             // v4.62：合成材料段（parts[44]：药草,皮革,精华）——44 段旧档缺省 0
             var nHerbs = 0; var nLeather = 0; var nEssence = 0
@@ -12770,6 +12843,49 @@ class Game(seed: Long = System.nanoTime()) {
                 nStorytellerMet = nf[2].toInt() == 1
                 nStorytellerMeetings = nf[3].toInt(); if (nStorytellerMeetings !in 0..99) bad()
                 nHerbalistStockMask = nf[4].toInt(); if (nHerbalistStockMask !in 0..3) bad()
+            }
+            // v4.64：本局身份段（parts[46]）——46 段旧档缺省：无 runId/无快照/
+            // 时长不完整（elapsedKnown=false，不以不完整时长判胜）；越界判损坏。
+            var nRunId = ""; var nRunSnapshot: IntArray? = null
+            var nCodexRunStart = -1; var nSupplyRun = false
+            var nElapsedSec = 0L; var nElapsedKnown = false
+            var nChestWeapons: ArrayList<Weapon>? = null
+            var nChestArmor: ArmorPiece? = null; var nChestArmorSlot = -1
+            if (parts[0] == "v14" && parts.size > 46 && parts[46].isNotEmpty()) {
+                val f = parts[46].split(",")
+                if (f.size < 9) bad()
+                if (f[0] != "-") {
+                    if (f[0].length > 64 || !f[0].all { it.isLetterOrDigit() || it == '_' || it == '-' }) bad()
+                    nRunId = f[0]
+                }
+                if (f[1] != "-") {
+                    val sv = f[1].split(".").map { it.toInt() }
+                    if (sv.size != META_NAMES.size + 5) bad()
+                    if (sv.take(META_NAMES.size).any { it !in 0..META_MAX_LV }) bad()
+                    if (sv[META_NAMES.size] !in 0..1 || sv[META_NAMES.size + 1] !in 0..PET_PICK_MAX_LV ||
+                        sv[META_NAMES.size + 2] !in 0..1 || sv[META_NAMES.size + 3] !in 0..1 ||
+                        sv[META_NAMES.size + 4] !in 0..1) bad()
+                    nRunSnapshot = sv.toIntArray()
+                }
+                nCodexRunStart = f[2].toInt(); if (nCodexRunStart !in -1..100000) bad()
+                nSupplyRun = f[3].toInt() == 1
+                nElapsedSec = f[4].toLong(); if (nElapsedSec !in 0..100000000L) bad()
+                nElapsedKnown = f[5].toInt() == 1
+                if (f[6] != "-") {
+                    val ws = f[6].split("/")
+                    if (ws.size !in 1..3) bad()
+                    nChestWeapons = ArrayList(ws.map { enc ->
+                        if (!weaponRawValid(enc)) bad()
+                        Weapon.decode(enc) ?: bad()
+                    })
+                    if (f[7] != "-") {
+                        if (!ArmorPiece.rawValid(f[7])) bad()
+                        nChestArmor = ArmorPiece.decode(f[7]) ?: bad()
+                    }
+                    nChestArmorSlot = f[8].toInt()
+                    if (nChestArmor == null) { if (nChestArmorSlot != -1) bad() }
+                    else if (nChestArmorSlot !in ws.indices) bad()
+                }
             }
             // —— 校验全过，一次性写入活对象 ——
             tiles = nTiles
@@ -12959,8 +13075,21 @@ class Game(seed: Long = System.nanoTime()) {
             pendingProjectiles.clear(); clearEnemyProjectilesPending = false
             invulnT = 0.6f; rollT = 0f; rollCdT = 0f; calmT = 0f; shake = 0f
             pendingEvent = EV_NONE; eventWeapons = null; eventItem = null
+            eventArmor = null; eventArmorSlot = -1
             merchantAway = false
             paused = false
+            // v4.64：本局身份落定（快照含宠物随档恢复，不读全局 prefs 快照）
+            runId = nRunId; runSnapshot = nRunSnapshot
+            codexRunStart = nCodexRunStart; supplyRun = nSupplyRun
+            elapsedBaseSec = nElapsedSec; elapsedKnown = nElapsedKnown
+            if (nRunSnapshot != null) bindRunIdentity(nRunId, nRunSnapshot, nCodexRunStart)
+            resetRunStats()   // v4.64：读档统一重置输出统计（防热切换串档）
+            // v4.64：武器箱三选一待选恢复——保持暂停、重开原面板（候选原样）
+            if (nChestWeapons != null) {
+                eventWeapons = nChestWeapons; eventArmor = nChestArmor
+                eventArmorSlot = nChestArmorSlot
+                pendingEvent = EV_WEAPON_CHEST; paused = true
+            }
             // v3.7：死因/高光不入存档——续玩局在此清零重计（MainActivity 复用同一 Game 实例，
             // 不清会把上一局的数串进续玩局）；用时从读档时刻重新起算（口径见字段注释）
             deathCause = ""; deathFloor = 0; lethalSource = ""; deathDmg = 0; lethalDmg = 0; takenByCat.fill(0); recentHits.clear()
@@ -13494,18 +13623,33 @@ object SaveCode {
     const val VERSION = 1
     private const val PREFIX = "DCSAVE"
     private const val MAX_PLAIN_BYTES = 4 * 1024 * 1024
-    val EXCLUDE = setOf("run_v4_tmp", "crash_unread")
+    // v4.64：tmp 槽键由 SaveLogic.slotKeys 枚举（导出时 MainActivity 先按
+    // chooseLoad 把最新有效值提升进主档口径，见 exportSaveCode）；此处只排除崩溃标记。
+    val EXCLUDE = setOf("crash_unread")
+    /** v4.64：全部局内槽键（7 槽主/备/tmp + 旧单槽三键 + orphan 留底），与
+     *  SaveLogic.slotKeys 同源枚举——类型表与未知键判定共用，防再漏登记。 */
+    val RUN_KEYS: Set<String> = buildSet {
+        for (slot in 0 until SaveLogic.SLOT_COUNT) {
+            val (m, b, t) = SaveLogic.slotKeys(slot); add(m); add(b); add(t)
+        }
+        add(SaveLogic.LEGACY_KEYS.first); add(SaveLogic.LEGACY_KEYS.second)
+        add(SaveLogic.LEGACY_KEYS.third); add(SaveLogic.LEGACY_ORPHAN_KEY)
+    }
+    /** v4.64：解码结果——entries 为可落盘表；unknownRunKeys 非空 = 码里有本版
+     *  不认识的局内槽键（如未来新槽），导入必须中止覆盖（宁可拒绝不可清档）。 */
+    data class DecodeResult(val entries: Map<String, Any>, val unknownRunKeys: List<String>)
 
     // 已知键类型表（审计自全仓 get/put 调用点；新加 prefs 键须同步登记，
     // 未登记者导出照带、导入被跳过——宁可漏带新键，不可类型错配崩启动）
     private val STRING_KEYS = setOf(
-        "run_v4", "run_v4_bak", "meta_run_snapshot", "meta_run_id",
-        "meta_paid_run_id", "daily_streak_last")
+        "meta_run_snapshot", "meta_run_id", "meta_paid_run_id", "daily_streak_last",
+        "meta_paid_keys") + RUN_KEYS
     private val LONG_KEYS = setOf("codex_talent")
     private val BOOL_KEYS = setOf(
         "imp_met", "pet_on", "pet_evo_unlocked", "sfx_on", "music_on",
         "stats_seeded_v34", "ctl_reduce_shake", "ctl_hit_feel", "ctl_cb_palette",
-        "ctl_ui_anim")
+        "ctl_ui_anim", "ctl_guide_on", "ctl_input_diag", "ctl_objective_on",
+        "ctl_reduce_flash", "supply_run_active", "v460_diff_notice")
     private val FLOAT_KEYS = setOf(
         "hud_opacity", "ctl_opacity", "ctl_scale",
         "ctl_joy_dx", "ctl_joy_dy", "ctl_btn_dx", "ctl_btn_dy")
@@ -13520,7 +13664,10 @@ object SaveCode {
         "stats_daily_best_floor", "stats_daily_best_kills", "stats_deaths",
         "stats_floors", "stats_gold", "stats_runs", "stats_shards",
         "stats_weekly_best_floor", "stats_weekly_best_kills",
-        "weekly_clears_total", "wins", "ctl_perf_mode",
+        "weekly_clears_total", "wins", "ctl_perf_mode", "lore_mask",
+        "codex_claim_mask", "codex_run_start", "early_death_streak",
+        "ctl_guide_mask", "ctl_joy_dz_tier", "ctl_tip_mask",
+        "ctl_font_tier", "ctl_haptic_tier",
         "codex_mon", "codex_wp", "codex_set", "codex_mod", "codex_evo_wp")
 
     /** 已知键期望类型（i/l/b/f/s），未知键返回 null。精确键先于前缀规则
@@ -13531,7 +13678,9 @@ object SaveCode {
         key in BOOL_KEYS -> 'b'
         key in FLOAT_KEYS -> 'f'
         key in INT_KEYS -> 'i'
-        key.startsWith("hof_") || key.startsWith("ach_") -> 's'
+        key.startsWith("hof_") || key.startsWith("ach_") ||
+            key.startsWith("char_stat_") || key.startsWith("daily_history_") ||
+            key.startsWith("daily_target_") -> 's'
         key.startsWith("npc_met_") -> 'b'
         key.startsWith("meta_lv_") || key.startsWith("wp_mastery_") || key.startsWith("skin_sel_") ||
             key.startsWith("skin_unlocked_") || key.startsWith("daily_best_") ||
@@ -13591,7 +13740,12 @@ object SaveCode {
      * 解码+全量校验：成功返回可直接落盘的键值表（未知键已跳过），
      * 任一校验失败返回 null。粘贴容错：忽略全部空白（聊天软件折行）。
      */
-    fun decode(code: String): Map<String, Any>? {
+    fun decode(code: String): Map<String, Any>? = decodeFull(code)?.entries
+
+    /** v4.64：全量解码——未知局内键（run_v4* 不在 RUN_KEYS）记入
+     *  unknownRunKeys 而非静默跳过，导入方据此中止覆盖；其余未知键仍跳过
+     *  （新版小键不毁旧版导入），已知键类型不符仍整码拒绝。 */
+    fun decodeFull(code: String): DecodeResult? {
         val s = code.filter { !it.isWhitespace() }
         val parts = s.split(".")
         if (parts.size != 3) return null
@@ -13619,13 +13773,18 @@ object SaveCode {
         val lines = plain.toString(Charsets.UTF_8).split("\n")
         if (lines.isEmpty() || lines[0].toIntOrNull() != ver) return null
         val result = LinkedHashMap<String, Any>()
+        val unknownRun = ArrayList<String>()
         for (line in lines.drop(1)) {
             if (line.isEmpty()) continue
             val f = line.split("\t", limit = 3)
             if (f.size != 3 || f[1].length != 1) return null
             val (key, type, raw) = Triple(f[0], f[1][0], f[2])
             if (key.isEmpty() || key in EXCLUDE) return null
-            val expected = expectedType(key) ?: continue   // 未知键跳过
+            val expected = expectedType(key)
+            if (expected == null) {
+                if (key.startsWith("run_v4")) unknownRun.add(key)   // v4.64 未知局内键不静默丢
+                continue
+            }
             if (type != expected) return null              // 已知键类型不符 = 篡改
             val value: Any = when (type) {
                 'i' -> raw.toIntOrNull() ?: return null
@@ -13637,7 +13796,7 @@ object SaveCode {
             }
             if (result.put(key, value) != null) return null   // 重复键 = 篡改
         }
-        return result
+        return DecodeResult(result, unknownRun)
     }
 }
 
@@ -14454,8 +14613,10 @@ object ChallengeLogic {
         }
         return crc
     }
+    const val ELAPSED_UNKNOWN = 9999999L   // v4.64：旧档无历史时长的哨兵（不判胜）
     fun encode(r: Result): String {
-        val body = "D1.${r.seedCode}.${if (r.victory) 1 else 0}.${r.floor}.${r.kills}.${r.elapsedSec}"
+        val sec = if (r.elapsedSec < 0) ELAPSED_UNKNOWN else r.elapsedSec
+        val body = "D1.${r.seedCode}.${if (r.victory) 1 else 0}.${r.floor}.${r.kills}.$sec"
         return body + "." + crc16(body).toString(16).uppercase().padStart(4, '0')
     }
     /** 从整段粘贴文本里提取并校验挑战码：格式/CRC/种子码/范围任一不过返回 null。
@@ -14469,8 +14630,8 @@ object ChallengeLogic {
         if (params.mode != Game.MODE_DAILY) return null
         val floor = m.groupValues[3].toInt(); val kills = m.groupValues[4].toInt()
         val sec = m.groupValues[5].toLong()
-        if (floor !in 1..Game.MAX_FLOOR || kills !in 0..999999 || sec !in 0..604800L) return null
-        val r = Result(seedCode, m.groupValues[2] == "1", floor, kills, sec)
+        if (floor !in 1..Game.MAX_FLOOR || kills !in 0..999999 || (sec !in 0..604800L && sec != ELAPSED_UNKNOWN)) return null
+        val r = Result(seedCode, m.groupValues[2] == "1", floor, kills, if (sec == ELAPSED_UNKNOWN) -1 else sec)
         if (encode(r).substringAfterLast('.') != m.groupValues[6].uppercase()) return null
         return r
     }
@@ -14479,7 +14640,8 @@ object ChallengeLogic {
         if (mine.victory != other.victory) return if (mine.victory) 1 else -1
         if (mine.floor != other.floor) return if (mine.floor > other.floor) 1 else -1
         if (mine.kills != other.kills) return if (mine.kills > other.kills) 1 else -1
-        if (mine.elapsedSec != other.elapsedSec) return if (mine.elapsedSec < other.elapsedSec) 1 else -1
+        if (mine.elapsedSec >= 0 && other.elapsedSec >= 0 && mine.elapsedSec != other.elapsedSec)
+            return if (mine.elapsedSec < other.elapsedSec) 1 else -1   // v4.64 任一时长未知不以用时判胜
         return 0
     }
     fun resultLine(r: Result): String {
@@ -14487,7 +14649,7 @@ object ChallengeLogic {
         return "${dk.substring(0, 4)}-${dk.substring(4, 6)}-${dk.substring(6, 8)} · " +
             "${Game.CHAR_NAMES[r.params.char]} · " +
             (if (r.victory) "通关" else "到达第 ${r.floor} 层") +
-            " · 击杀 ${r.kills} · 用时 ${Game.fmtRunTime(r.elapsedSec * 1000)}"
+            " · 击杀 ${r.kills} · " + if (r.elapsedSec < 0) "用时未知（旧档续玩）" else "用时 ${Game.fmtRunTime(r.elapsedSec * 1000)}"
     }
     /** 对比行（结算页/导入后展示）：结论 + 三项差值，不只靠颜色表意。 */
     fun compareLines(mine: Result, other: Result, otherLabel: String): List<String> {
@@ -14508,7 +14670,8 @@ object ChallengeLogic {
         return listOf(head, "${otherLabel}：${resultLine(other)}",
             diff("层数", mine.floor.toLong(), other.floor.toLong(), " 层"),
             diff("击杀", mine.kills.toLong(), other.kills.toLong(), ""),
-            diff("用时", mine.elapsedSec, other.elapsedSec, " 秒", lowerBetter = true),
+            if (mine.elapsedSec < 0 || other.elapsedSec < 0) "用时：一方为旧档续玩、历史时长未知，不参与判定"
+            else diff("用时", mine.elapsedSec, other.elapsedSec, " 秒", lowerBetter = true),
             "（用时为墙钟含暂停，双方同口径）")
     }
     /** 分享文本：人读战报 + 机器可读挑战码（对方粘贴导入即可对照）。 */
