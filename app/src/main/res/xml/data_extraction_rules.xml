@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v4.57：存档 prefs（dungeon.xml：三槽存档/meta/残响/每日 streak/名人堂）
+     不进云备份也不进设备迁移——防云备份回滚刷残响/回滚每日纪录（代码审查
+     顺延项）。换机迁移走游戏内「导出存档码/导入存档码」（v4.12 全档案）。 -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="dungeon.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="dungeon.xml" />
+    </device-transfer>
+</data-extraction-rules>

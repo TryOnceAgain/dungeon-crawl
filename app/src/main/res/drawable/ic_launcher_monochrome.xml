@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v4.60 单色层（Android 13+ 主题图标）：像素骑士头盔剪影，纯 alpha，
+     主体在中心安全圆内。前景为位图 drawable-nodpi/ic_launcher_foreground.png -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M47,22h14v6h-14zM38,28h32v34h-32zM30,68h48v10h-48z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#FFFFFF" android:strokeWidth="3"
+        android:pathData="M42,44h24"/>
+</vector>

@@ -1,0 +1,5 @@
+// Reference only — the real build is build.sh (manual aapt2/kotlinc/d8
+// pipeline, mirroring cloud-workbench-app). Gradle is not used in this VM.
+buildscript {
+    ext.kotlin_version = "1.9.22"
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v4.57：API<31 的备份规则（与 data_extraction_rules 同口径）：
+     存档 prefs 不进任何备份，换机走存档导出码。 -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="dungeon.xml" />
+</full-backup-content>

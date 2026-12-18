@@ -1,0 +1,16 @@
+# local secrets & signing
+debug.keystore
+*.keystore
+local.properties
+.env*
+# build outputs
+build-manual/
+app/build/
+*.apk
+*.idsig
+.gradle/
+# local screenshots / captures
+*.png
+*.mp4
+!store-assets/*.png
+!app/src/**/*.png
