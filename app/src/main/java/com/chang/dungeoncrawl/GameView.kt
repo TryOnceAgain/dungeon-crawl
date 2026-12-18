@@ -44,7 +44,8 @@ class GameView(context: Context, private val game: Game) : View(context) {
     private val skinFilterCache = HashMap<Int, LightingColorFilter>()
     private fun skinFilter(ch: Int, skin: Int): LightingColorFilter =
         skinFilterCache.getOrPut(ch * 16 + skin) {
-            val t = Game.SKIN_TINT[ch][skin - 1]; LightingColorFilter(t[0], t[1])
+            val t = Game.skinTintOf(ch, skin) ?: intArrayOf(0xFFFFFFFF.toInt(), 0)
+            LightingColorFilter(t[0], t[1])
         }
     // v4.27 性能：RadialGradient 缓存——shader 以原点建、setLocalMatrix 平移到光心，
     // 同半径档+同色阶复用（光池/暗罩/暗角/迷雾旧版每帧新建 3-4 个 shader）
@@ -823,6 +824,16 @@ class GameView(context: Context, private val game: Game) : View(context) {
             moving -> { val f = if (flip) heroRunF[ch] else heroRun[ch]; f?.get((animT * 8f).toInt() % 4) }
             else -> { val f = if (flip) heroIdleF[ch] else heroIdle[ch]; f?.get((animT * 5f).toInt() % 4) }
         } ?: return false
+        // v4.72：皮肤主色脚下光环（纯渲染、低透明度椭圆环，不遮判定物；原色不画）
+        val skinNow = game.skinSelByChar.getOrElse(ch) { 0 }
+        val accent = Game.skinAccentOf(ch, skinNow)
+        if (accent != 0) {
+            p.color = accent; p.alpha = 70; p.style = Paint.Style.STROKE
+            p.strokeWidth = tile * 0.055f
+            ovalRect.set(cx - tile * 0.58f, groundY + tile * 0.30f, cx + tile * 0.58f, groundY + tile * 0.56f)
+            c.drawOval(ovalRect, p)
+            p.style = Paint.Style.FILL; p.alpha = 255; p.strokeWidth = 1f
+        }
         p.color = Color.argb(150, 0, 0, 0)   // v4.23 投影alpha约0.55/宽110%角色
         ovalRect.set(cx - tile * 0.62f, groundY + tile * 0.32f, cx + tile * 0.62f, groundY + tile * 0.54f)
         c.drawOval(ovalRect, p)

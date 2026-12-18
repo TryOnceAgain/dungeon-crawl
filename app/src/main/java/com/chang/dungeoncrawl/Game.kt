@@ -785,12 +785,18 @@ class Game(seed: Long = System.nanoTime()) {
         // 绘制时以 LightingColorFilter(mul, add) 叠在现行帧上（刺客/唤魂者/炼金术士的
         // 基础染色帧之上再叠一层，观感仍成立）；镜像怪走独立 mirror 帧、恒银青口径不跟随。
         const val SKIN_COST = 150
-        const val SKIN_PER_CHAR = 2
+        // v4.72 收官：每角色新增第 3 套「华彩」染色（300 残响，纯外观零数值；
+        // prefs 掩码 bit2 / sel=3，旧 prefs 零迁移；降级回旧版 sel 钳回原色、
+        // 解锁位保留不丢，再升级自动恢复）。全收集 7 角色 × 3 套 = 21 套。
+        const val SKIN_COST3 = 300
+        const val SKIN_PER_CHAR = 3
+        /** 第 skin 套（1 起）解锁价：前两套 150、第三套华彩 300。纯函数供 JVM 直测。 */
+        fun skinCost(skin: Int): Int = if (skin >= 3) SKIN_COST3 else SKIN_COST
         val SKIN_NAMES = arrayOf(
-            arrayOf("绯红骑士", "玄铁骑士"), arrayOf("翠影游侠", "霜语游侠"),
-            arrayOf("星辉法师", "暮色法师"), arrayOf("血影刺客", "苍白刺客"),
-            arrayOf("幽冥唤魂者", "圣洁唤魂者"), arrayOf("熔金炼金术士", "深海炼金术士"),
-            arrayOf("铜锈机械师", "夜幕机械师"))
+            arrayOf("绯红骑士", "玄铁骑士", "煌金骑士"), arrayOf("翠影游侠", "霜语游侠", "逐星游侠"),
+            arrayOf("星辉法师", "暮色法师", "虚空法师"), arrayOf("血影刺客", "苍白刺客", "冥鸦刺客"),
+            arrayOf("幽冥唤魂者", "圣洁唤魂者", "磷火唤魂者"), arrayOf("熔金炼金术士", "深海炼金术士", "源质炼金术士"),
+            arrayOf("铜锈机械师", "夜幕机械师", "熔核机械师"))
         // [角色][皮肤] = (mul, add) ARGB；mul 压色道、add 提色道（与 tintBmp 同语义）
         val SKIN_TINT = arrayOf(
             arrayOf(intArrayOf(0xFFFF9A8A.toInt(), 0xFF2A0800.toInt()), intArrayOf(0xFF8A93A6.toInt(), 0xFF0A0C14.toInt())),
@@ -800,6 +806,35 @@ class Game(seed: Long = System.nanoTime()) {
             arrayOf(intArrayOf(0xFF9AE8D8.toInt(), 0xFF002A20.toInt()), intArrayOf(0xFFFFF2C8.toInt(), 0xFF2A2408.toInt())),
             arrayOf(intArrayOf(0xFFFFC86E.toInt(), 0xFF2A1600.toInt()), intArrayOf(0xFF6EB8E8.toInt(), 0xFF00182A.toInt())),
             arrayOf(intArrayOf(0xFFD89A6E.toInt(), 0xFF2A1408.toInt()), intArrayOf(0xFF7A86C8.toInt(), 0xFF0A0E2A.toInt())))
+        // v4.72：第三套华彩染色（与上表前两套同序追加，[角色] 第三项）——
+        // 单独成表避免改动既有两套的下标语义，skinTintOf 统一取用。
+        val SKIN_TINT3 = arrayOf(
+            intArrayOf(0xFFFFD76E.toInt(), 0xFF2A1C00.toInt()),  // 煌金骑士
+            intArrayOf(0xFF9AD8FF.toInt(), 0xFF0A142A.toInt()),  // 逐星游侠
+            intArrayOf(0xFF8A6EE8.toInt(), 0xFF12002A.toInt()),  // 虚空法师
+            intArrayOf(0xFF8A8AB8.toInt(), 0xFF0A0A18.toInt()),  // 冥鸦刺客
+            intArrayOf(0xFF5EE8A8.toInt(), 0xFF002A14.toInt()),  // 磷火唤魂者
+            intArrayOf(0xFFF2E8B0.toInt(), 0xFF1A2A0A.toInt()),  // 源质炼金术士
+            intArrayOf(0xFFFFA06E.toInt(), 0xFF2A0E00.toInt()))  // 熔核机械师
+        /** 皮肤染色 (mul, add)：skin 1/2 走 SKIN_TINT、3 走 SKIN_TINT3；非法返回 null。 */
+        fun skinTintOf(ch: Int, skin: Int): IntArray? = when {
+            ch !in SKIN_NAMES.indices -> null
+            skin in 1..2 -> SKIN_TINT[ch][skin - 1]
+            skin == 3 -> SKIN_TINT3[ch]
+            else -> null
+        }
+        // v4.72：皮肤主色（脚下光环/技能光圈呼应，纯渲染不参与判定；下标 [角色][套-1]）
+        val SKIN_ACCENT = arrayOf(
+            intArrayOf(0xFFFF6E5E.toInt(), 0xFF8A93A6.toInt(), 0xFFFFC83C.toInt()),
+            intArrayOf(0xFF5EE87A.toInt(), 0xFF6EB8FF.toInt(), 0xFF4FC8FF.toInt()),
+            intArrayOf(0xFFFFD76E.toInt(), 0xFF9A6EE8.toInt(), 0xFF7A4FE0.toInt()),
+            intArrayOf(0xFFFF4F6E.toInt(), 0xFFE8E8F0.toInt(), 0xFF6E6EA8.toInt()),
+            intArrayOf(0xFF4FE8C8.toInt(), 0xFFFFE8A8.toInt(), 0xFF2FE89A.toInt()),
+            intArrayOf(0xFFFFB84F.toInt(), 0xFF4FA8E8.toInt(), 0xFFE8D86E.toInt()),
+            intArrayOf(0xFFD89A6E.toInt(), 0xFF6E7AC8.toInt(), 0xFFFF7A3C.toInt()))
+        /** 当前皮肤主色 ARGB；原色/非法返回 0（不画光环）。纯函数供 JVM 直测。 */
+        fun skinAccentOf(ch: Int, skin: Int): Int =
+            if (ch in SKIN_ACCENT.indices && skin in 1..SKIN_PER_CHAR) SKIN_ACCENT[ch][skin - 1] else 0
         // ---- v2.2：怪物卡死检测（AI 卫生条）----
         const val STUCK_WINDOW = 2f        // 观察窗口（秒）
         const val STUCK_MIN_MOVE = 0.5f    // 窗口内位移小于此值（格）判卡死
@@ -1407,6 +1442,11 @@ class Game(seed: Long = System.nanoTime()) {
         const val ACH_GACHA10 = 27      // v4.71：扭蛋狂热——单局扭蛋累计 10 抽（结算点判定，走 gachaPulls 整局计数）
         const val ACH_MERC_CROSS = 28   // v4.71：佣兵同袍——携存活雇佣兵跨入下一层并完成该局（mercCrossed 标记+结算判定）
         const val ACH_FACTOR3 = 29      // v4.71：因子驾驭者——带满 3 个因子到达第 10 层或通关（结算点判定）
+        // v4.72 收官冻结：成就表封顶 30 个（id 0..29）。achMask/ach_reward_mask
+        // 均为 Int 位掩码，id 30 是符号位（1 shl 30 尚正、1 shl 31 变负），再加
+        // 成就必须先把掩码升 Long 并迁移 prefs 类型——收官版不做，护栏断言在
+        // 自测（ACH_NAMES.size <= ACH_ID_MAX + 1）。新里程碑只做纯展示文案。
+        const val ACH_ID_MAX = 29
         val ACH_NAMES = arrayOf("初入地牢", "深入十层", "直面魔王", "霍恩回家", "老兵",
             "无尽行者", "深渊漫步", "试炼者", "试炼大师", "每日三连",
             "千人斩", "富甲一方", "全副武装", "四面手", "成长之路", "铁壁", "连战者", "命运之轮", "博学者",
@@ -4811,6 +4851,7 @@ class Game(seed: Long = System.nanoTime()) {
                 mercMaxHp = newMax
             }
             mercHp = min(mercMaxHp, mercHp + max(1, (mercMaxHp * 0.15f).roundToInt()))
+            syncMercEntity() // v4.72：跨层缩放/回复后实体同步
         }
         // v2.4：试炼标志在此消费——下楼时置位的 trialNext 决定本层是否为试炼层，
         // 消费后清零（重试/兜底路径都走同一口径，trialActive 在整层生成期间恒定，
@@ -6300,7 +6341,7 @@ class Game(seed: Long = System.nanoTime()) {
             val px = fx.toInt(); val py = fy.toInt()
             val victim = items.filter {
                 (it.kind == I_WEAPON || it.kind == I_ARMOR) && it !== justAdded && !it.prompted &&
-                    (abs(it.x - px) > 1 || abs(it.y - py) > 1)
+                    (abs(it.x - px) > 2 || abs(it.y - py) > 2) // v4.72：环2散落范围内不淘汰，十连满格不丢物
             }.minWithOrNull(compareBy(
                 { it.weapon?.rarity ?: it.armor?.rarity ?: 0 },
                 { items.indexOf(it) }
@@ -10899,6 +10940,13 @@ class Game(seed: Long = System.nanoTime()) {
 // ================= v4.70：扭蛋机 + 雇佣兵 =================
 
 /** 雇佣兵清场收口（解雇/阵亡/真死/新局/读档重建共用；不返金）。 */
+/** v4.72：雇佣兵实体 hp/maxHp 与 mercHp/mercMaxHp 同步收口（唯一真值是后者；
+* 实体字段供绘制/通用 Monster 路径读取，雇佣/受击/治疗/跨层缩放/读档重建后调用）。 */
+internal fun syncMercEntity() {
+val a = merc ?: return
+a.hp = mercHp; a.maxHp = mercMaxHp
+}
+
 private fun dismissMerc() {
 merc = null; mercKind = -1; mercHp = 0; mercMaxHp = 0; mercDmg = 0
 mercAtkCd = 0f; mercFollowing = false
@@ -10908,6 +10956,7 @@ mercAtkCd = 0f; mercFollowing = false
 private fun damageMerc(dmg: Int) {
 if (!mercAlive() || dmg <= 0) return
 mercHp -= dmg
+syncMercEntity()
 merc!!.flashT = 0.12f
 spawnParticle(merc!!.fx, merc!!.fy, 0xFFFFD76E.toInt(), 5, 1.8f)
 if (mercHp <= 0) {
@@ -11061,6 +11110,34 @@ sfx("levelup")
 return msg + "（保底 $gachaPity/$GACHA_PITY_AT）"
 }
 
+/** v4.72：扭蛋连抽（商人面板十连）——逐抽走同一 pullGacha 漏斗（概率/保底/
+* 品质封顶/RNG 序列与连点单抽逐项一致，零经济改动不打折）；金币不足抽到哪算哪。
+* 返回分类汇总文案。装备仍经 dropGroundItem 散落脚下邻格（既有散列逻辑）。 */
+fun pullGachaTimes(times: Int): String {
+val want = times.coerceIn(1, 10)
+var done = 0; var wp = 0; var ar = 0; var el = 0; var mat = 0; var pot = 0
+while (done < want) {
+if (gold < gachaPrice()) break
+val msg = pullGacha()
+done++
+when {
+msg.contains("开出武器") -> wp++
+msg.contains("开出防具") -> ar++
+msg.contains("材料包") -> mat++
+msg.contains("治疗药水") || msg.contains("药水包已满") -> pot++
+else -> el++
+}
+}
+if (done == 0) return "金币不够（扭蛋需要 ${gachaPrice()}/抽）。"
+val parts = ArrayList<String>()
+if (wp > 0) parts += "武器×$wp"
+if (ar > 0) parts += "防具×$ar"
+if (el > 0) parts += "药剂×$el"
+if (mat > 0) parts += "材料包×$mat"
+if (pot > 0) parts += "药水/返金×$pot"
+return "扭蛋连抽 $done/$want 抽：${parts.joinToString("、")}（装备已散落在脚下，保底 $gachaPity/$GACHA_PITY_AT）"
+}
+
 /** v4.70 雇佣本层展示职业（商人面板）：扣金、快照血量/伤害、生成随从。 */
 fun hireMerc(): String {
 if (mercAlive()) return "已经有一名雇佣兵了（${MERC_NAMES[mercKind]}，血量 $mercHp/$mercMaxHp）。"
@@ -11073,6 +11150,7 @@ mercHp = mercMaxHp
 mercDmg = max(1, (weaponHitDamage(weapon) * MERC_DMG_FRAC[mercKind]).roundToInt())
 merc = Monster(MERC_ID, MERC_TYPES[mercKind], fx - 0.8f, fy + 0.4f,
 mercHp, mercMaxHp, 0, 0, 0, 0, playerCell(), false)
+syncMercEntity() // v4.72：雇佣落定同步
 mercAtkCd = 0f; mercFollowing = false
 say("⚔ ${MERC_NAMES[mercKind]} 加入队伍！血量 $mercMaxHp、单次伤害 $mercDmg，跨层跟随至阵亡。")
 sfx("levelup")
@@ -11086,6 +11164,7 @@ if (mercHp >= mercMaxHp) return "${MERC_NAMES[mercKind]} 血量已满。"
 val price = shopPrice(MERC_HEAL_PRICE)
 if (gold < price) return "金币不够（治疗需要 $price）。"
 gold -= price; mercHp = mercMaxHp
+syncMercEntity() // v4.72：治疗回满同步
 say("⚔ ${MERC_NAMES[mercKind]} 治疗完毕，血量回满 $mercMaxHp。")
 return "${MERC_NAMES[mercKind]} 已回满血量。"
 }
@@ -12961,6 +13040,13 @@ return "$name 已离队。"
         sb.append(';').append("$gachaPity,$gachaPulls,${if (mercAlive()) mercKind else -1}," +
         "${if (mercAlive()) mercHp else 0},${if (mercAlive()) mercMaxHp else 0}," +
         "${if (mercAlive()) mercDmg else 0},${if (mercCrossed) 1 else 0}")
+        // v4.72：parts[50] 键值段（正源，p=保底/n=总抽/k=职业/h=血/m=上限/d=伤害/
+        // x=跨层标记）——parts[49] 位置段保留为降级兼容镜像（旧版读新档零丢失；
+        // 旧版回写时整串重构会丢弃 parts[50]，故无陈旧键值覆盖新位置段之虞）。
+        // 读档优先键值段、缺失回退位置段；未知键忽略、单项非法只清该项。
+        sb.append(';').append("v=1,p=$gachaPity,n=$gachaPulls,k=${if (mercAlive()) mercKind else -1}," +
+        "h=${if (mercAlive()) mercHp else 0},m=${if (mercAlive()) mercMaxHp else 0}," +
+        "d=${if (mercAlive()) mercDmg else 0},x=${if (mercCrossed) 1 else 0}")
         return sb.toString()
     }
 
@@ -13149,6 +13235,27 @@ return "$name 已离队。"
             nMercKind = gf[2]; nMercHp = gf[3]; nMercMaxHp = gf[4]; nMercDmg = gf[5]
             }
             if (gf.size >= 7) nMercCrossed = gf[6] == 1 // v4.71 第 7 值，非法降级 false
+            }
+            }
+            // v4.72：parts[50] 键值段优先（正源）；解析失败/缺失保留上方位置段结果。
+            // 未知键忽略、重复键后者胜、单项非法只清该项不判整档损坏。
+            if (parts[0] == "v14" && parts.size > 50 && parts[50].contains('=')) {
+            val kv = HashMap<String, Int>()
+            for (tok in parts[50].split(",")) {
+            val eq = tok.indexOf('=')
+            if (eq <= 0) continue
+            val v = tok.substring(eq + 1).toIntOrNull() ?: continue
+            kv[tok.substring(0, eq)] = v
+            }
+            if (kv.isNotEmpty()) {
+            nGachaPity = (kv["p"] ?: 0).coerceIn(0, GACHA_PITY_AT)
+            nGachaPulls = (kv["n"] ?: 0).coerceIn(0, 99999)
+            nMercCrossed = kv["x"] == 1
+            val kk = kv["k"] ?: -1; val hh = kv["h"] ?: 0
+            val mm = kv["m"] ?: 0; val dd = kv["d"] ?: 0
+            if (kk in MERC_NAMES.indices && hh in 1..99999 && mm in hh..99999 && dd in 1..99999) {
+            nMercKind = kk; nMercHp = hh; nMercMaxHp = mm; nMercDmg = dd
+            } else { nMercKind = -1; nMercHp = 0; nMercMaxHp = 0; nMercDmg = 0 }
             }
             }
             // v3.27：守望者段（v14 尾部 parts[34]：岑望初见标记,相遇次数）——纯对话状态、
@@ -13955,6 +14062,7 @@ return "$name 已离队。"
             mercKind = nMercKind; mercHp = nMercHp; mercMaxHp = nMercMaxHp; mercDmg = nMercDmg
             merc = Monster(MERC_ID, MERC_TYPES[nMercKind], fx - 0.8f, fy + 0.4f,
             nMercHp, nMercMaxHp, 0, 0, 0, 0, playerCell(), false)
+            syncMercEntity() // v4.72：读档重建同步
             }
             talents.clear(); talents.addAll(nTalents)
             // v1.8：NPC 状态写入（v4 旧档为默认值）

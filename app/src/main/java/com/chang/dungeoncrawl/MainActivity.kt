@@ -4059,6 +4059,15 @@ class MainActivity : Activity() {
         // v4.7：皮肤染色区——每角色一键轮换 原色→皮肤1→皮肤2→原色；轮到未解锁的
         // 先扣残响解锁再穿上，残响不足只提示不轮换（不跳过付费项误穿）
         val skinBtns = arrayOfNulls<Button>(Game.CHAR_NAMES.size)
+        // v4.72：皮肤收集总进度头（x/21，集齐显「万色归一」纯展示徽记）
+        val skinHeadTv = TextView(this).apply {
+            textSize = UiKit.textBody
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.gold)
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        fun skinCollectedTotal(): Int = Game.CHAR_NAMES.indices.sumOf {
+            Integer.bitCount(skinUnlockedMask(it) and ((1 shl Game.SKIN_PER_CHAR) - 1)) }
         fun skinBtnText(ch: Int): String {
             val sel = skinSelPref(ch)
             val cur = if (sel == 0) "原色" else Game.SKIN_NAMES[ch][sel - 1]
@@ -4066,25 +4075,37 @@ class MainActivity : Activity() {
             val nextLabel = when {
                 next == 0 -> "原色"
                 skinUnlockedMask(ch) and (1 shl (next - 1)) != 0 -> Game.SKIN_NAMES[ch][next - 1]
-                else -> "${Game.SKIN_NAMES[ch][next - 1]} · ${Game.SKIN_COST} 残响解锁"
+                else -> "${Game.SKIN_NAMES[ch][next - 1]} · ${Game.skinCost(next)} 残响解锁"
             }
-            return "${Game.CHAR_NAMES[ch]}皮肤：$cur（点按→$nextLabel）"
+            // v4.72：收集点 ●已解锁/○未解锁（不只靠颜色，色弱友好）
+            val dots = (1..Game.SKIN_PER_CHAR).joinToString("") {
+                if (skinUnlockedMask(ch) and (1 shl (it - 1)) != 0) "●" else "○" }
+            val full = if (dots.all { it == '●' }) " ◆已集齐" else ""
+            return "${Game.CHAR_NAMES[ch]}皮肤 $dots：$cur（点按→$nextLabel）$full"
         }
         for (ch in Game.CHAR_NAMES.indices) {
             skinBtns[ch] = dialogJellyButton("") {
                 val sel = skinSelPref(ch)
                 val next = (sel + 1) % (Game.SKIN_PER_CHAR + 1)
                 if (next != 0 && skinUnlockedMask(ch) and (1 shl (next - 1)) == 0) {
-                    if (metaShards() < Game.SKIN_COST) {
-                        Toast.makeText(this, "残响不足（解锁皮肤需 ${Game.SKIN_COST}）", Toast.LENGTH_SHORT).show()
+                    val cost = Game.skinCost(next)
+                    if (metaShards() < cost) {
+                        Toast.makeText(this, "残响不足（解锁皮肤需 $cost）", Toast.LENGTH_SHORT).show()
                         return@dialogJellyButton
                     }
                     prefs.edit()
-                        .putInt("meta_shards", metaShards() - Game.SKIN_COST)
+                        .putInt("meta_shards", metaShards() - cost)
                         .putInt("skin_unlocked_$ch", skinUnlockedMask(ch) or (1 shl (next - 1)))
                         .putInt("skin_sel_$ch", next)
                         .apply()
-                    Toast.makeText(this, "已解锁并穿上【${Game.SKIN_NAMES[ch][next - 1]}】", Toast.LENGTH_SHORT).show()
+                    // v4.72：收集里程碑纯展示（不发残响/不进成就表，成就 id 已冻结）
+                    val charFull = Integer.bitCount(skinUnlockedMask(ch)) >= Game.SKIN_PER_CHAR
+                    val allFull = skinCollectedTotal() >= Game.CHAR_NAMES.size * Game.SKIN_PER_CHAR
+                    Toast.makeText(this, when {
+                        allFull -> "🎨 万色归一！21 套皮肤全收集（纯展示，无数值加成）"
+                        charFull -> "🎨 ${Game.CHAR_NAMES[ch]}皮肤已集齐【${Game.SKIN_NAMES[ch][next - 1]}】"
+                        else -> "已解锁并穿上【${Game.SKIN_NAMES[ch][next - 1]}】"
+                    }, Toast.LENGTH_LONG).show()
                 } else {
                     prefs.edit().putInt("skin_sel_$ch", next).apply()
                 }
@@ -4095,6 +4116,10 @@ class MainActivity : Activity() {
         refresh = {
             val bal = metaShards()
             for (ch in Game.CHAR_NAMES.indices) skinBtns[ch]?.text = skinBtnText(ch)
+            val skinGot = skinCollectedTotal()
+            val skinAll = Game.CHAR_NAMES.size * Game.SKIN_PER_CHAR
+            skinHeadTv.text = "🎨 角色皮肤（染色 · 纯外观）收集 $skinGot/$skinAll" +
+                if (skinGot >= skinAll) " · 万色归一 ◆" else ""
             balanceTv.text = "残响：$bal"
             val lvs = metaLevels()
             for (i in Game.META_NAMES.indices) {
@@ -4206,7 +4231,7 @@ class MainActivity : Activity() {
         petCard.addView(petEvoBtn)
         metaContent.addView(petCard)
         // v4.7：皮肤染色区（宠物区之后；纯外观，每套 ${Game.SKIN_COST} 残响解锁）
-        metaContent.addView(UiKit.sectionHeader(this, "角色皮肤（染色 · 纯外观）"))
+        metaContent.addView(skinHeadTv) // v4.72：区头带收集进度（refresh 更新）
         val skinCard = UiKit.listCard(this)
         for (ch in Game.CHAR_NAMES.indices) skinCard.addView(skinBtns[ch])
         metaContent.addView(skinCard)
@@ -4278,6 +4303,8 @@ class MainActivity : Activity() {
             Game.ACH_NPC_ALL6 -> listOf("smith", "veteran", "imp", "watcher", "herbalist", "storyteller")
                 .count { prefs.getBoolean("npc_met_$it", false) } to 6
             Game.ACH_GROWTH -> metaLevels().sum() to 15
+            Game.ACH_NG1 -> ngMaxUnlocked() to 2   // v4.72：NG 进度提示（解锁 NG+2 即已通关 NG+1）
+            Game.ACH_NG3 -> ngMaxUnlocked() to 4   // 解锁 NG+4 即已通关 NG+3
             Game.ACH_GACHA10 -> game.gachaPulls to 10
             Game.ACH_MERC_CROSS -> (if (game.mercCrossed) 1 else 0) to 1
             Game.ACH_FACTOR3 -> Integer.bitCount(game.factorMask) to 3
@@ -7111,6 +7138,18 @@ class MainActivity : Activity() {
             dimmed = game.gold < game.gachaPrice()
             ) {
             val msg = game.pullGacha()
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            refresh()
+            })
+            // v4.72：扭蛋十连（不打折 10×单价，金币不足抽到哪算哪，汇总播报）
+            content.addView(shopButton(
+            "🎰 扭蛋十连 — ${game.gachaPrice() * 10} 金币（不打折，保底照常累计）\n" +
+            "逐抽同单抽概率/保底/品质封顶；装备散落脚下" +
+            if (game.gold < game.gachaPrice() * 10)
+                "（当前金币可抽 ${game.gold / game.gachaPrice()} 次）" else "",
+            dimmed = game.gold < game.gachaPrice()
+            ) {
+            val msg = game.pullGachaTimes(10)
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             refresh()
             })
