@@ -5248,6 +5248,13 @@ class MainActivity : Activity() {
      *  （dungeon_import_backup，可恢复），再整仓替换 commit 并复核关键槽；
      *  commit 失败/复核不过则用备份码回滚，原档案保持可读。 */
     private fun applyImportedSave(entries: Map<String, Any>) {
+        // v4.68 修复轮（v4.67 diff P1）：排空等待+整仓 commit 移后台线程，
+        // UI 线程只弹提示，防同步 get(3s) 触发 ANR；结果回 UI 线程收尾。
+        Toast.makeText(this, "正在导入…", Toast.LENGTH_SHORT).show()
+        Thread { applyImportedSaveBlocking(entries) }.start()
+    }
+
+    private fun applyImportedSaveBlocking(entries: Map<String, Any>) {
         // v4.67 外部评审余项：导入前先失效全部在途写档（bump 各槽序号）并
         // 等写档队列排空，防旧局迟到写档覆盖刚导入的档案；成功后置
         // importApplied，旧 Activity 的 onPause 不再写回（recreate 新实例
@@ -5281,13 +5288,17 @@ class MainActivity : Activity() {
         if (!ok) {
             val restore = SaveCode.decode(backupCode)
             if (restore != null) writeAll(restore)
-            Toast.makeText(this, "导入写入失败，已恢复本机原档案，未做改动",
-                Toast.LENGTH_LONG).show()
+            runOnUiThread {
+                Toast.makeText(this, "导入写入失败，已恢复本机原档案，未做改动",
+                    Toast.LENGTH_LONG).show()
+            }
             return
         }
         importApplied = true   // v4.67：旧实例禁写档
-        Toast.makeText(this, "导入成功，正在重启…（原档案已留备份）", Toast.LENGTH_LONG).show()
-        recreate()
+        runOnUiThread {
+            Toast.makeText(this, "导入成功，正在重启…（原档案已留备份）", Toast.LENGTH_LONG).show()
+            recreate()
+        }
     }
 
     /**

@@ -1215,6 +1215,81 @@ class GameView(context: Context, private val game: Game) : View(context) {
                     canvas.drawCircle(left + tile * 0.62f, top + tile * 0.60f, tile * 0.055f, p)
                     canvas.drawCircle(left + tile * 0.55f, top + tile * 0.32f, tile * 0.04f, p)
                 }
+                Game.T_TERRAIN -> {
+                    // v4.68：主题地貌格——五主题形状+颜色双区分（色觉可辨，不只靠色）
+                    if (!spritesReady || !drawBmpTile(canvas, floorBmpsT[curTheme][floorVariant(x, y)], left, top, tile)) {
+                        p.color = floorFallbackB[curTheme]
+                        canvas.drawRect(left, top, left + tile, top + tile, p)
+                    }
+                    drawWallBaseShadow(canvas, x, y, left, top, tile)
+                    val cxp = left + tile / 2; val cyp = top + tile / 2
+                    when (curTheme) {
+                        0 -> {   // 碎石带：灰褐碎石块
+                            p.color = Color.argb(150, 120, 104, 84)
+                            tmpRect.set(left + tile * 0.08f, top + tile * 0.08f, left + tile * 0.92f, top + tile * 0.92f)
+                            canvas.drawRoundRect(tmpRect, tile * 0.1f, tile * 0.1f, p)
+                            p.color = Color.rgb(168, 150, 124)
+                            canvas.drawCircle(left + tile * 0.32f, top + tile * 0.38f, tile * 0.13f, p)
+                            canvas.drawCircle(left + tile * 0.64f, top + tile * 0.62f, tile * 0.16f, p)
+                            p.color = Color.rgb(96, 84, 66)
+                            canvas.drawCircle(left + tile * 0.58f, top + tile * 0.3f, tile * 0.09f, p)
+                        }
+                        1 -> {   // 熔岩：橙红整格+亮黄泡
+                            p.color = Color.argb(215, 196, 72, 28)
+                            tmpRect.set(left + tile * 0.04f, top + tile * 0.04f, left + tile * 0.96f, top + tile * 0.96f)
+                            canvas.drawRoundRect(tmpRect, tile * 0.12f, tile * 0.12f, p)
+                            p.color = Color.argb(200, 255, 150, 50)
+                            canvas.drawCircle(left + tile * 0.34f, top + tile * 0.4f, tile * 0.15f, p)
+                            canvas.drawCircle(left + tile * 0.66f, top + tile * 0.64f, tile * 0.12f, p)
+                            p.color = Color.rgb(255, 214, 110)
+                            canvas.drawCircle(left + tile * 0.55f, top + tile * 0.32f, tile * 0.07f, p)
+                            p.color = Color.argb(170, 255, 190, 90)
+                            p.style = Paint.Style.STROKE; p.strokeWidth = tile * 0.04f
+                            tmpRect.set(left + tile * 0.04f, top + tile * 0.04f, left + tile * 0.96f, top + tile * 0.96f)
+                            canvas.drawRoundRect(tmpRect, tile * 0.12f, tile * 0.12f, p)
+                            p.style = Paint.Style.FILL; p.strokeWidth = 1f
+                        }
+                        2 -> {   // 冰面： pale 蓝整格+白裂纹线
+                            p.color = Color.argb(185, 150, 205, 235)
+                            tmpRect.set(left + tile * 0.04f, top + tile * 0.04f, left + tile * 0.96f, top + tile * 0.96f)
+                            canvas.drawRoundRect(tmpRect, tile * 0.1f, tile * 0.1f, p)
+                            p.color = Color.argb(220, 240, 250, 255)
+                            p.style = Paint.Style.STROKE; p.strokeWidth = tile * 0.035f
+                            canvas.drawLine(left + tile * 0.2f, top + tile * 0.75f, cxp, cyp, p)
+                            canvas.drawLine(cxp, cyp, left + tile * 0.82f, top + tile * 0.3f, p)
+                            canvas.drawLine(cxp, cyp, left + tile * 0.7f, top + tile * 0.8f, p)
+                            p.style = Paint.Style.FILL; p.strokeWidth = 1f
+                        }
+                        3 -> {   // 虚空裂隙：深紫菱形+亮紫芯
+                            p.color = Color.argb(200, 62, 34, 96)
+                            drawPath.reset()
+                            drawPath.moveTo(cxp, top + tile * 0.06f); drawPath.lineTo(left + tile * 0.94f, cyp)
+                            drawPath.lineTo(cxp, top + tile * 0.94f); drawPath.lineTo(left + tile * 0.06f, cyp)
+                            drawPath.close(); canvas.drawPath(drawPath, p)
+                            p.color = Color.rgb(196, 140, 255)
+                            canvas.drawCircle(cxp, cyp, tile * 0.13f, p)
+                            p.color = Color.argb(180, 150, 100, 220)
+                            p.style = Paint.Style.STROKE; p.strokeWidth = tile * 0.035f
+                            drawPath.reset()
+                            drawPath.moveTo(cxp, top + tile * 0.06f); drawPath.lineTo(left + tile * 0.94f, cyp)
+                            drawPath.lineTo(cxp, top + tile * 0.94f); drawPath.lineTo(left + tile * 0.06f, cyp)
+                            drawPath.close(); canvas.drawPath(drawPath, p)
+                            p.style = Paint.Style.FILL; p.strokeWidth = 1f
+                        }
+                        else -> {   // 幽光苔：深青底+荧光绿点簇
+                            p.color = Color.argb(175, 26, 66, 58)
+                            canvas.drawCircle(cxp, cyp, tile * 0.44f, p)
+                            p.color = Color.rgb(110, 255, 190)
+                            canvas.drawCircle(left + tile * 0.34f, top + tile * 0.4f, tile * 0.08f, p)
+                            canvas.drawCircle(left + tile * 0.62f, top + tile * 0.58f, tile * 0.1f, p)
+                            canvas.drawCircle(left + tile * 0.52f, top + tile * 0.3f, tile * 0.06f, p)
+                            p.color = Color.argb(150, 70, 200, 150)
+                            p.style = Paint.Style.STROKE; p.strokeWidth = tile * 0.035f
+                            canvas.drawCircle(cxp, cyp, tile * 0.44f, p)
+                            p.style = Paint.Style.FILL; p.strokeWidth = 1f
+                        }
+                    }
+                }
                 else -> {
                     if (!spritesReady || !drawBmpTile(canvas, floorBmpsT[curTheme][floorVariant(x, y)], left, top, tile)) {
                         p.color = if ((x + y) % 2 == 0) floorFallbackA[curTheme] else floorFallbackB[curTheme]

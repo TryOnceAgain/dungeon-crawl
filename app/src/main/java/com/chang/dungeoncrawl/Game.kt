@@ -403,7 +403,8 @@ class Game(seed: Long = System.nanoTime()) {
         if (factorMask == 0) ""
         else "🧬 因子：" + FACTOR_NAMES.indices
             .filter { hasFactor(it) }.joinToString("·") { FACTOR_NAMES[it] } +
-            " · 奖励 x" + String.format(java.util.Locale.US, "%.2f", factorRewardMul())
+            " · 奖励 x" + String.format(java.util.Locale.US, "%.2f", factorRewardMul()) +
+            "（与契约/地貌乘区叠乘）"   // v4.68：组合倍率披露（无硬封顶，最高因子x1.34）
 
     /** v3.22：本局种子码——由本局种子 + 生效后的模式/难度/角色/周目现算（取 newRun
      *  强制口径落定后的字段，编码值即重开参数），任何局都有码可分享。 */
@@ -721,6 +722,13 @@ class Game(seed: Long = System.nanoTime()) {
         fun factorMaskValid(mask: Int): Boolean =
             mask >= 0 && mask and FACTOR_MASK_ALL.inv() == 0 &&
                 Integer.bitCount(mask) <= FACTOR_MAX_PICK
+        /** v4.68 前向兼容降级：未知位清掉、超选数从高位削到上限——新版存档回旧版
+         *  或未来扩池后，读档不判损坏（模式不一致仍判损坏，保每日/每周公平）。 */
+        fun factorMaskDowngrade(mask: Int): Int {
+            var m = mask and FACTOR_MASK_ALL
+            while (Integer.bitCount(m) > FACTOR_MAX_PICK) m = m and (m - 1)
+            return m
+        }
         /** 奖励点数和（纯函数，非法掩码按 0 计——结算展示同源）。 */
         fun factorPointsOf(mask: Int): Int =
             if (!factorMaskValid(mask)) 0
@@ -834,6 +842,23 @@ class Game(seed: Long = System.nanoTime()) {
         const val T_POISON = 4
         const val T_PILLAR = 5   // v1.7.6：石柱障碍（布局模板落版，实体/子弹/视线均按墙处理）
         const val T_FAKE_WALL = 6   // v2.6：伪装墙（密室入口，外观≈普通墙带细微裂纹，实体/子弹/视线按墙处理，攻击命中碎开变通道）
+        // v4.68：主题地貌格——单一瓦片号，效果/渲染按 currentTheme() 分化（远征恒深渊）；
+        // 瓦片存档为单数字字符，7 是最后一个安全号位段的起点，8/9 留给未来功能瓦片。
+        const val T_TERRAIN = 7
+        val TERRAIN_NAMES = arrayOf("碎石带", "熔岩", "冰面", "虚空裂隙", "幽光苔")
+        val TERRAIN_DESC = arrayOf("双方移速-10%", "站上每0.7秒受4伤（翻滚免疫，怪同吃）",
+            "双方移速+12%", "站上能量回复+5/秒、怪移速-10%", "站上武器伤害+10%")
+        const val TERRAIN_SLOW_MUL = 0.90f    // 碎石带（双方）/ 裂隙（仅怪）
+        const val TERRAIN_ICE_MUL = 1.12f     // 冰面（双方）
+        const val TERRAIN_LAVA_DMG = 4        // 熔岩 tick（与地刺同档、怪同吃）
+        const val TERRAIN_RIFT_REGEN = 5f     // 裂隙能量回复/秒（清单轮由+8下调，防站桩无限蓝）
+        const val TERRAIN_MOSS_DMG_MUL = 1.10f // 幽光苔武器伤害独立乘区（与契约/因子叠乘，暂停页披露）
+        const val TERRAIN_PER_ROOM_MIN = 2
+        const val TERRAIN_PER_ROOM_MAX = 3
+        const val TERRAIN_PER_FLOOR_CAP = 9
+        // v4.68：密室变体（hash(runSeed,floor)%4，零 genRnd 消耗）
+        val SECRET_VARIANT_NAMES = arrayOf("宝藏密室", "药剂密室", "材料密室", "防具密室")
+        const val SECRET_HINT_DIST = 2.5f     // 空响提示半径（每层一次，入存档 parts[48]）
 
         // 房间类型
         const val RT_START = 1
@@ -3091,6 +3116,25 @@ class Game(seed: Long = System.nanoTime()) {
      *  其余模式逐值 = themeOf(floor)，生成代码仍不读主题、指纹零影响）。 */
     fun currentTheme(): Int = if (isExpedition()) THEME_ABYSS else themeOf(floor)
 
+    // ---- v4.68：主题地貌效果漏斗（站位现算、不存状态；无地貌格恒 1.0 逐值不变）----
+    fun onTerrain(x: Float, y: Float): Boolean = tile(x.toInt(), y.toInt()) == T_TERRAIN
+    /** 玩家移速地貌乘区：碎石 x0.90 / 冰面 x1.12，其余主题恒 1.0。 */
+    fun terrainPlayerSpeedMul(): Float = if (!onTerrain(fx, fy)) 1f else when (currentTheme()) {
+        0 -> TERRAIN_SLOW_MUL; 2 -> TERRAIN_ICE_MUL; else -> 1f
+    }
+    /** 怪移速地貌乘区：碎石 x0.90 / 冰面 x1.12 / 裂隙 x0.90。 */
+    fun terrainMonSpeedMul(m: Monster): Float = if (!onTerrain(m.fx, m.fy)) 1f else when (currentTheme()) {
+        0, 3 -> TERRAIN_SLOW_MUL; 2 -> TERRAIN_ICE_MUL; else -> 1f
+    }
+    /** 幽光苔武器伤害乘区（深渊主题站上地貌格 x1.10）。 */
+    fun terrainDmgMul(): Float =
+        if (currentTheme() == THEME_ABYSS && onTerrain(fx, fy)) TERRAIN_MOSS_DMG_MUL else 1f
+    /** 熔岩判定（熔火主题的地貌格；玩家/怪 hazard tick 与击退即时触发共用）。 */
+    fun isLavaTile(t: Int): Boolean = t == T_TERRAIN && currentTheme() == 1
+    /** v4.68：密室变体号（纯函数，hash 零随机流消耗；同种子同层恒定）。 */
+    fun secretVariant(): Int =
+        ((SplitMixRandom.mix(runSeed xor (floor.toLong() * 0x9E3779B97F4A7C15uL.toLong()) xor 0x5EC7E7L) ushr 8) % 4).toInt()
+
     // ---- v4.0：深渊远征本局状态（入存档 v14 尾部 parts[35]；非远征局恒为默认值） ----
     var expShards = 0              // 未存远征残响（击杀/开箱累积，结算时才换成普通残响）
     var expTier = 0                // 已选「继续深入」的次数（倍率档，见 expeditionMultOf）
@@ -3758,7 +3802,8 @@ class Game(seed: Long = System.nanoTime()) {
             (if (rageT > 0f) RAGE_SPEED_MUL else 1f) *   // v3.15：狂暴药剂移速（独立乘区）
             bondSpeedMul() *   // v3.13：疾风羁绊（移速 +6%，独立乘区）
             (if (impBlessing == BLESS_SPEED) 1.08f else 1f) *   // v1.8：咪噜祝福·疾风
-            metaSpeedMul(metaLv[META_SPEED]) * factorSpeedMul()   // v2.1 疾步；v4.67 重靴 x0.92
+            metaSpeedMul(metaLv[META_SPEED]) * factorSpeedMul() *   // v2.1 疾步；v4.67 重靴 x0.92
+            terrainPlayerSpeedMul()   // v4.68：碎石/冰面站位现算
 
     private fun effRateMul(): Float = weapon.rateMul * (1f + 0.15f * talentCount(T_RATE)) *
         effModRateMul(weapon) *   // v1.15：疾射机簧（间隔 ×0.85 ⇔ 速率 ÷0.85；v2.3 起经 effMod* 助手）
@@ -3830,6 +3875,8 @@ class Game(seed: Long = System.nanoTime()) {
     // secretFound：墙已碎开（未发现时小地图完全不画、瓦片本体已在 tiles 里但渲染伪装成墙）。
     // 密室瓦片全量入 tiles 段随档往返，尾段只存「在哪/发现没」这组元数据。
     var secretFound = false
+    var secretHintShown = false   // v4.68：空响提示每层一次（入存档 parts[48] bit0）
+    var terrainHintShown = false  // v4.68：本层首次踏上地貌格播报一次（入存档 parts[48] bit1）
     var secretWallX = -1; var secretWallY = -1
     var secretX0 = -1; var secretY0 = -1; var secretW = 0; var secretH = 0
     // v2.6：本层第二道门（环路门）的瓦片坐标（y*W+x）——仅生成期记录供测试统计，不入存档。
@@ -5304,6 +5351,9 @@ class Game(seed: Long = System.nanoTime()) {
             }
         }
 
+        // v4.68：主题地貌格——全部内容落定后尾部落位，独立子流零 genRnd 消耗
+        placeThemeTerrain()
+
         // 切层后短暂无敌 + 清除残留战斗状态
         invulnT = max(invulnT, 0.6f)
         rollT = 0f; rollCdT = 0f; fireCd = 0f; swingCd = 0f
@@ -5354,6 +5404,39 @@ class Game(seed: Long = System.nanoTime()) {
                     mod1 = rollMod(genRnd), mod2 = rollMod(genRnd))
                 else -> BlackGood(kind, blackPriceOf(SHOP_ELIXIR_PRICE))
             })
+        }
+    }
+
+    /**
+     * v4.68：主题地貌格落位。独立子流 SplitMix(mix(runSeed xor floor 盐))——
+     * 零 genRnd 消耗，后续层生成逐值不变；每日/每周同种子同地貌。
+     * 仅战斗/精英/挑战房，每房 2~3 格、整层上限 9；只占干净地板
+     * （避中心/门边/怪/桶/箱/地面物/激光/咪噜笼），地貌格可通行不堵路。
+     */
+    private fun placeThemeTerrain() {
+        terrainHintShown = false
+        val rng = SplitMixRandom(SplitMixRandom.mix(runSeed xor (floor.toLong() * 0x2545F4914F6CDD1DL) xor 0x7E44A1L))
+        var placed = 0
+        for (r in rooms.shuffled(rng)) {   // v4.68 清单轮：洗房序防上限把地貌堆在前几房
+            if (placed >= TERRAIN_PER_FLOOR_CAP) break
+            if (r.type != RT_COMBAT && r.type != RT_ELITE && r.type != RT_CHALLENGE) continue
+            val want = min(TERRAIN_PER_FLOOR_CAP - placed,
+                TERRAIN_PER_ROOM_MIN + rng.nextInt(TERRAIN_PER_ROOM_MAX - TERRAIN_PER_ROOM_MIN + 1))
+            val cands = ArrayList<Int>()
+            for (yy in r.y0 + 1 until r.y0 + CH - 1) for (xx in r.x0 + 1 until r.x0 + CW - 1) {
+                if (tile(xx, yy) != T_FLOOR) continue
+                if (xx == r.centerX && yy == r.centerY) continue
+                if (isDoorAdjacent(xx, yy)) continue
+                if (monsters.any { it.fx.toInt() == xx && it.fy.toInt() == yy }) continue
+                if (barrels.any { it.x == xx && it.y == yy }) continue
+                if (chests.any { it.x == xx && it.y == yy }) continue
+                if (items.any { it.x == xx && it.y == yy }) continue
+                if (hasLaser && laserX == xx && laserY == yy) continue
+                if (xx == impCageX && yy == impCageY) continue
+                cands.add(yy * W + xx)
+            }
+            cands.shuffle(rng)
+            for (spot in cands.take(want)) { setTile(spot % W, spot / W, T_TERRAIN); placed++ }
         }
     }
 
@@ -5493,6 +5576,7 @@ class Game(seed: Long = System.nanoTime()) {
     // 只动其外墙一格、不碰房内功能；实测战斗房太稀缺（5~6 层平均 0.3 间、2 层为 0，
     // 名额被宝箱/商店/精英/NPC 占满），只许战斗房时实际生成率仅约 22%，达不到约 60% 的设计口径。
     private fun placeSecretRoom() {
+        secretHintShown = false   // v4.68：空响提示每层重置
         if (floor <= 1 || bossTypeAt(floor) >= 0) return
         if (genRnd.nextFloat() >= SECRET_CHANCE) return
         val dirs = arrayOf(intArrayOf(1, 0), intArrayOf(-1, 0), intArrayOf(0, 1), intArrayOf(0, -1))
@@ -5568,6 +5652,29 @@ class Game(seed: Long = System.nanoTime()) {
             items.add(Item(I_GOLD, gx, gy, 10 + floor * 2 + genRnd.nextInt(0, 10), 0))
             piles--
         }
+        // v4.68：密室变体追加内容（独立子流选空位/掷防具，零 genRnd 消耗；
+        // 空位不足自动缩减不叠格；材料变体在发现时直接入账，见 breakSecretWall）
+        val vrng = SplitMixRandom(SplitMixRandom.mix(runSeed xor (floor.toLong() * 0x9E3779B97F4A7C15uL.toLong()) xor 0x5EC7E7L))
+        val free = ArrayList<Int>()
+        for (yy in ry0 until ry0 + rh) for (xx in rx0 until rx0 + rw) {
+            if (xx == cxp && yy == cyp) continue
+            if (items.any { it.x == xx && it.y == yy }) continue
+            free.add(yy * W + xx)
+        }
+        free.shuffle(vrng)
+        when (secretVariant()) {
+            1 -> {   // 药剂密室：药水 + 药剂（种类子流掷定）
+                if (free.isNotEmpty()) { val sp = free.removeAt(0); items.add(Item(I_POTION, sp % W, sp / W, 0, 0)) }
+                if (free.isNotEmpty()) { val sp = free.removeAt(0)
+                    items.add(Item(I_ELIXIR, sp % W, sp / W, vrng.nextInt(ELIX_NAMES.size), 0)) }
+            }
+            3 -> {   // 防具密室：地面防具（6 层起稀有下限，清单轮防装备通胀）
+                if (free.isNotEmpty()) { val sp = free.removeAt(0)
+                    val piece = rollArmor(minRarity = if (floor >= 6) SECRET_MIN_RARITY else 1, rng = vrng)
+                    val it = armorItem(sp % W, sp / W, piece); it.lifeT = dropLifeFor(it); items.add(it) }
+            }
+            else -> Unit   // 0 宝藏（现行不变）/ 2 材料（发现时入账）
+        }
         return true
     }
 
@@ -5578,8 +5685,12 @@ class Game(seed: Long = System.nanoTime()) {
         secretFound = true
         sfx("hit")
         spawnParticle(x + 0.5f, y + 0.5f, 0xFF9A94A8.toInt(), 12, 2.6f)
-        floaters.add(FloatText(x + 0.5f, y + 0.2f, 1.2f, "发现密室！", 0xFFF5C542.toInt(), true))
-        say("墙后别有洞天——发现密室！")
+        val variant = secretVariant()
+        floaters.add(FloatText(x + 0.5f, y + 0.2f, 1.2f, "发现${SECRET_VARIANT_NAMES[variant]}！", 0xFFF5C542.toInt(), true))
+        say("墙后别有洞天——发现${SECRET_VARIANT_NAMES[variant]}！")
+        if (variant == 2) {   // v4.68 材料密室：发现即入账（无地面材料物口径）
+            gainOre(2, "材料密室"); gainHerb(1, "材料密室"); gainLeather(1, "材料密室")
+        }
     }
 
     /** 伪装墙是否在近战弧内（与 breakBarrelsInArc 同口径：距离+角度）。 */
@@ -6139,7 +6250,7 @@ class Game(seed: Long = System.nanoTime()) {
             (if (rageT > 0f) RAGE_DMG_MUL else 1f) *   // v3.15：狂暴药剂（20 秒，独立乘区；与轮间狂怒并列不互斥）
             (if (altarBlessing) ALTAR_BLESS_MUL else 1f) *   // v3.0：祭坛本层祝福（独立乘区，下层失效）
             (if (eliteBlessActive()) ELITE_BLESS_MUL else 1f) *   // v3.18：精英房祈福（现算判定：身处祈福房且未清空，独立乘区）
-            contractDmgMul() * factorDmgMul() *   // v3.26 狂徒契约；v4.67 钝锋 x0.92
+            contractDmgMul() * factorDmgMul() * terrainDmgMul() *   // v3.26 狂徒契约；v4.67 钝锋 x0.92；v4.68 幽光苔 x1.10
             (if (impBlessing == BLESS_POWER) 1.10f else 1f)).roundToInt()   // v1.8：咪噜祝福·蛮力
 
     // ================= 碰撞 =================
@@ -6403,7 +6514,8 @@ class Game(seed: Long = System.nanoTime()) {
         updateLaser(dt)   // v4.10：激光机关旋转/触碰结算（局内 dt，暂停/顿帧不转）
 
         val rate = (if (calmT >= CALM_DELAY) REGEN_CALM else REGEN_COMBAT) *
-            charRegenMul * (1f + 0.25f * talentCount(T_ENERGY))
+            charRegenMul * (1f + 0.25f * talentCount(T_ENERGY)) +
+            (if (currentTheme() == 3 && onTerrain(fx, fy)) TERRAIN_RIFT_REGEN else 0f)   // v4.68 裂隙站位回能
         if (lowEnergyHintT > 0f) lowEnergyHintT -= dt
         energy = min(MAX_ENERGY, energy + rate * dt)
 
@@ -6971,14 +7083,26 @@ class Game(seed: Long = System.nanoTime()) {
             fx = np[0]; fy = np[1]
             if (!attackHeld) faceAngle = atan2(joyY, joyX)
         }
-        // 玩家地形伤害（翻滚中免疫）
+        // 玩家地形伤害（翻滚中免疫；v4.68 熔岩同口径）
         val standing = tile(fx.toInt(), fy.toInt())
-        if ((standing == T_SPIKES || standing == T_POISON) && rollT <= 0f) {
+        if (standing == T_TERRAIN && !terrainHintShown) {
+            terrainHintShown = true
+            val th = currentTheme()
+            say("🌋 ${TERRAIN_NAMES[th]}：${TERRAIN_DESC[th]}。")   // v4.68：首次踏上播报一次
+        }
+        // v4.68：密室空响提示（距未发现伪装墙 ≤2.5 格、每层一次；不标墙位）
+        if (!secretFound && !secretHintShown && secretWallX >= 0 &&
+            hypot(secretWallX + 0.5f - fx, secretWallY + 0.5f - fy) <= SECRET_HINT_DIST) {
+            secretHintShown = true
+            floaters.add(FloatText(fx, fy - 1.1f, 1.2f, "墙后有空响…", 0xFFF5C542.toInt(), true))
+            say("附近墙壁有空响——也许能打碎。")
+        }
+        if ((standing == T_SPIKES || standing == T_POISON || isLavaTile(standing)) && rollT <= 0f) {
             hazardT += dt
             if (hazardT >= HAZARD_TICK) {
                 hazardT = 0f
-                hurtDirectly(if (standing == T_SPIKES) 4 else 3,
-                    if (standing == T_SPIKES) "地刺陷阱" else "毒池")   // v3.7：死因按地形种类分开报
+                hurtDirectly(when { standing == T_SPIKES -> 4; standing == T_POISON -> 3; else -> TERRAIN_LAVA_DMG },
+                    when { standing == T_SPIKES -> "地刺陷阱"; standing == T_POISON -> "毒池"; else -> "熔岩" })
             }
         } else hazardT = 0f
     }
@@ -8592,7 +8716,7 @@ class Game(seed: Long = System.nanoTime()) {
             }
             // 地形伤害（怪物同样受地刺/毒池影响）
             val mTile = tile(m.fx.toInt(), m.fy.toInt())
-            if (mTile == T_SPIKES || mTile == T_POISON) {
+            if (mTile == T_SPIKES || mTile == T_POISON || isLavaTile(mTile)) {   // v4.68 熔岩怪同吃
                 m.hazardT += dt
                 if (m.hazardT >= HAZARD_TICK) {
                     m.hazardT = 0f
@@ -8615,7 +8739,7 @@ class Game(seed: Long = System.nanoTime()) {
                 m.fx = np[0]; m.fy = np[1]
                 // v4.45：击退落入地刺/毒池即时触发（不等0.7s tick）——把怪推进陷阱是主动战术
                 val kbTile = tile(m.fx.toInt(), m.fy.toInt())
-                if (kbTile == T_SPIKES || kbTile == T_POISON)
+                if (kbTile == T_SPIKES || kbTile == T_POISON || isLavaTile(kbTile))   // v4.68 熔岩同口径
                     m.hazardT = max(m.hazardT, HAZARD_TICK - 0.01f)
                 val decay = max(0f, 1f - 9f * dt)
                 m.kbx *= decay; m.kby *= decay
@@ -8737,7 +8861,7 @@ class Game(seed: Long = System.nanoTime()) {
                 (if (championAuraActive(m)) CHAMPION_AURA_SPEED_MUL else 1f) *   // v4.5：冠军光环随从移速 +20%（现算）
                 (if (m.enraged) ENRAGE_SPEED_MUL else 1f) *   // v2.4：Boss 狂暴移速 ×1.2
                 diffSpeedMul() *   // v4.53：难度移速乘区（简单 ×1.0 逐值不变）
-                contractMonSpeedMul() * factorMonSpeedMul()   // v4.55 疾猎契约；v4.67 疾群 x1.08
+                contractMonSpeedMul() * factorMonSpeedMul() * terrainMonSpeedMul(m)   // v4.55 疾猎契约；v4.67 疾群 x1.08；v4.68 地貌
             val speed = MON_SPEED[m.type] * speedMul
             when (m.type) {
                 M_SKELETON -> {
@@ -12257,6 +12381,9 @@ class Game(seed: Long = System.nanoTime()) {
         // 不升（仍 v14）：47 段旧档无此段，deserialize 缺省 0（零迁移）。
         // 厚皮进 makeMonster 复现链，解析期须借用落位（同契约段口径）。
         sb.append(';').append(factorMask)
+        // v4.68 修复轮：尾部提示段（parts[48]：空响已提示 bit0 + 地貌首踏已播报 bit1）
+        // ——48 段旧档缺省 0；入档保「每层一次」读档不重播（复评缺陷修复）。
+        sb.append(';').append((if (secretHintShown) 1 else 0) or (if (terrainHintShown) 2 else 0))
         return sb.toString()
     }
 
@@ -12409,11 +12536,19 @@ class Game(seed: Long = System.nanoTime()) {
             var nFactorMask = 0
             if (parts[0] == "v14" && parts.size > 47 && parts[47].isNotEmpty()) {
                 nFactorMask = parts[47].toInt()
-                if (!factorMaskValid(nFactorMask)) bad()
+                if (nFactorMask < 0) bad()
+                nFactorMask = factorMaskDowngrade(nFactorMask)   // v4.68 未知位/超选降级不判损坏
                 if (nMode != MODE_STORY && nMode != MODE_ENDLESS && nMode != MODE_ABYSS &&
                     nFactorMask != 0) bad()
             }
             factorMask = nFactorMask   // 借用落位（怪物解析前；失败由 catch 恢复）
+            // v4.68：提示段（parts[48]，旧档缺省 0；未知位降级清掉）
+            var nHintFlags = 0
+            if (parts[0] == "v14" && parts.size > 48 && parts[48].isNotEmpty()) {
+                nHintFlags = parts[48].toInt()
+                if (nHintFlags < 0) bad()
+                nHintFlags = nHintFlags and 3
+            }
             // v3.27：守望者段（v14 尾部 parts[34]：岑望初见标记,相遇次数）——纯对话状态、
             // 不影响任何复现，在此只读入临时量，落定阶段统一写入；34 段及更早的旧档
             // 无此段 → 默认未见/0 次。越界判损坏（与任务段同口径）。
@@ -12506,8 +12641,8 @@ class Game(seed: Long = System.nanoTime()) {
                 if (rows[r].length < W) bad()
                 for (c in 0 until W) {
                     val v = rows[r][c] - '0'
-                    // v2.6：v13 档放行伪装墙（T_FAKE_WALL=6）；旧版档的瓦片集只有 0..5，出现 6 即损坏
-                    if (v !in 0..(if (parts[0] == "v13" || parts[0] == "v14") T_FAKE_WALL else T_PILLAR)) bad()
+                    // v2.6：v13 档放行伪装墙（6）；v4.68：v14 档放行地貌格（7）；更旧档出现即损坏
+                    if (v !in 0..(when (parts[0]) { "v14" -> T_TERRAIN; "v13" -> T_FAKE_WALL; else -> T_PILLAR })) bad()
                     nTiles[r * W + c] = v
                 }
             }
@@ -13195,6 +13330,8 @@ class Game(seed: Long = System.nanoTime()) {
             seededRun = nSeededRun   // v3.22：种子局标志落定（无此段的旧档恒 false）
             contractId = nContract   // v3.26：契约落定（解析期已借用同值；无契约段的旧档为默认 NONE）
             factorMask = nFactorMask   // v4.67：因子落定（47 段旧档为 0）
+            secretHintShown = nHintFlags and 1 != 0   // v4.68 提示标志落定
+            terrainHintShown = nHintFlags and 2 != 0
             talents.clear(); talents.addAll(nTalents)
             // v1.8：NPC 状态写入（v4 旧档为默认值）
             forgeLevel = nForgeLevel; smithMet = nSmithMet
