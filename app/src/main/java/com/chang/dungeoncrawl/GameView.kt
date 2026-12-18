@@ -2459,6 +2459,30 @@ class GameView(context: Context, private val game: Game) : View(context) {
             p.strokeWidth = 1f
         }
 
+
+        // v4.70：雇佣兵——借怪种精灵 + 金圈区分敌我 + 头顶血条与名牌（有真实血量）
+        if (game.mercAlive()) {
+        val a = game.merc!!
+        val cxa = px(a.fx); val cya = py(a.fy)
+        val ra = tile * a.radius
+        p.color = Color.argb(90, 255, 200, 80)
+        canvas.drawCircle(cxa, cya + ra * 0.72f, ra * 1.05f, p)
+        p.color = Color.argb(220, 255, 205, 90)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = tile * 0.045f
+        canvas.drawCircle(cxa, cya + ra * 0.72f, ra * 1.05f, p)
+        p.style = Paint.Style.FILL
+        p.strokeWidth = 1f
+        if (!spritesReady || !drawMonsterSprite(canvas, a, cxa, cya, tile, animT)) {
+        drawMonsterFigure(canvas, a, cxa, cya, ra, tile, animT)
+        }
+        val bw = tile * 0.9f; val bx = cxa - bw / 2; val by = cya - ra - tile * 0.42f
+        p.color = Color.argb(160, 0, 0, 0)
+        canvas.drawRect(bx, by, bx + bw, by + tile * 0.11f, p)
+        p.color = Color.argb(255, 255, 205, 90)
+        canvas.drawRect(bx, by, bx + bw * (game.mercHp.toFloat() / game.mercMaxHp).coerceIn(0f, 1f), by + tile * 0.11f, p)
+        }
+
         // v4.6：宠物团子——青蓝小史莱姆蹦跳跟随（正弦取高、落地压扁），影子随高度
         // 缩小；精灵不可用时矢量兜底画青蓝团子。无名牌、不画血条（不吃伤害）。
         // v4.11：进化形态「团团」深蓝染色、绘制 ×1.35、蹦跳幅度略增、头顶小皇冠。

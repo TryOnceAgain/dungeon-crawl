@@ -6918,6 +6918,46 @@ class MainActivity : Activity() {
                     refresh()
                 })
             }
+
+            // v4.70：扭蛋机（概率/保底/品质封顶全公示，热区同 shopButton ≥48dp）
+            content.addView(shopButton(
+            "🎰 扭蛋机 — ${game.gachaPrice()} 金币/抽（保底 ${game.gachaPity}/${Game.GACHA_PITY_AT}）\n" +
+            "武器25%·防具15%·药剂15%·材料包30%·药水+返金15%；连续4抽未出装备第5抽必出；品质最高稀有，落地拾取",
+            dimmed = game.gold < game.gachaPrice()
+            ) {
+            val msg = game.pullGacha()
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            refresh()
+            })
+            // v4.70：雇佣兵（未雇佣显示本层职业报价；已雇佣切换治疗/解雇）
+            if (game.mercAlive()) {
+            content.addView(shopButton(
+            "⚔ 雇佣兵 ${Game.MERC_NAMES[game.mercKind]}（血量 ${game.mercHp}/${game.mercMaxHp}·单次伤害 ${game.mercDmg}）\n" +
+            "治疗回满 — ${game.shopPrice(Game.MERC_HEAL_PRICE)} 金币（跨层跟随至阵亡）",
+            dimmed = game.gold < game.shopPrice(Game.MERC_HEAL_PRICE) || game.mercHp >= game.mercMaxHp
+            ) {
+            val msg = game.healMerc()
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            refresh()
+            })
+            content.addView(shopButton("⚔ 解雇 ${Game.MERC_NAMES[game.mercKind]}（免费，不返金币）") {
+            val msg = game.dismissMercByPlayer()
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            refresh()
+            })
+            } else {
+            val mk = game.mercOfferKind()
+            content.addView(shopButton(
+            "⚔ 雇佣 ${Game.MERC_NAMES[mk]} — ${game.mercPrice()} 金币\n" +
+            "血量为你上限60%·伤害为武器结算${(Game.MERC_DMG_FRAC[mk]*100).toInt()}%快照；跨层跟随助战，阵亡不可复活，同时最多1名",
+            dimmed = game.gold < game.mercPrice()
+            ) {
+            val msg = game.hireMerc()
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            refresh()
+            })
+            }
+
             if (content.childCount == 1) {
                 content.addView(TextView(this).apply {
                     text = "（想要的都买完了）"

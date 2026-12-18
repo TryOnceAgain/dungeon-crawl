@@ -2468,7 +2468,7 @@ class Game(seed: Long = System.nanoTime()) {
             val act = desc.substringAfterLast("的", desc)
             return when {
                 "法阵" in act -> 3
-                "远程" in act || "流弹" in act -> 2
+                "远程" in act || "流弹" in act || "追踪" in act -> 2 // v4.70 追踪弹单列死因、承伤仍归远程弹幕
                 "爆炸" in act || "爆裂" in act || "反弹" in act -> 4
                 "陷阱" in act || "地刺" in act || "毒池" in act || "激光" in act -> 5
                 "冲锋" in act || "跳劈" in act || "突进" in act -> 1
@@ -2777,7 +2777,37 @@ class Game(seed: Long = System.nanoTime()) {
         const val RAGE_SPEED_MUL = 1.10f
         /** 护盾量 = 生命上限 ×30%，四舍五入取整、下限 1。 */
         const val SHIELD_FRAC = 0.30f
-        const val SHOP_ELIXIR_PRICE = 90        // 商店房「随机药剂」货位价（刷出时已定种类）
+        const val SHOP_ELIXIR_PRICE = 90 // 商店房「随机药剂」货位价（刷出时已定种类）
+        // ---- v4.70：扭蛋机 + 雇佣兵随从（元气骑士借鉴批；清单轮 5/5 选 A 商店房内嵌）----
+        // 扭蛋数值全披露：80 金/抽（吃 shopPrice 修正）；概率 武器25%/防具15%/随机药剂15%/
+        // 材料包30%/药水+返金15%（返 24 金）；保底连续 4 抽未出武器/防具→第 5 抽必出装备
+        // （武器/防具各半）；品质封顶稀有（史诗/传说不入池，守高级武器获取门槛）；落地拾取
+        // 不强制换装；不限抽数。随机全走战斗流 rnd，不耗生成流。
+        const val GACHA_PRICE = 80
+        const val GACHA_PITY_AT = 4 // 连续未出装备达此数，下一抽必出装备
+        const val GACHA_REFUND = 24 // 药水档返金（固定值防折扣循环）
+        const val GACHA_RARITY_CAP = 2 // 品质封顶稀有
+        // 雇佣兵数值全披露：价 120+6×等效层（吃 shopPrice）；职业按 (层-1)%3 轮换展示一种；
+        // 血量=雇佣时玩家生命上限 60% 快照（下限 50），跨层不回满不成长；伤害=雇佣时武器
+        // 结算快照×职业占比（剑30%/弓22%/法18%范围），不继承暴击/词条/增益、换武器不更新；
+        // 唤魂盟友在场时雇佣兵伤害×0.7（防三随从叠加）；同时最多 1 名，跨层保留至阵亡/整局
+        // 结束，阵亡不可复活（同层可再雇）；商人处 40 金回满、解雇免费不返金。
+        val MERC_NAMES = arrayOf("剑士·卡恩", "弓手·莉娅", "法师·奥姆")
+        val MERC_TYPES = intArrayOf(M_ORC, M_SKELETON, M_SUMMONER) // 外观借怪种精灵（金圈+名牌区分）
+        val MERC_DMG_FRAC = floatArrayOf(0.30f, 0.22f, 0.24f)   // v4.70 复评修复：法师 18%->24%（DPS 期望过低）
+        val MERC_ATK_CD = floatArrayOf(1.0f, 1.2f, 1.6f)
+        const val MERC_PRICE_BASE = 120
+        const val MERC_PRICE_PER_FLOOR = 6
+        const val MERC_HP_FRAC = 0.60f
+        const val MERC_HEAL_PRICE = 40
+        const val MERC_ALLY_DECAY = 0.7f // 盟友在场时雇佣兵伤害衰减
+        const val MERC_ID = 900002
+        const val MERC_RANGE = 6f // 索敌半径（同房）
+        const val MERC_ARCHER_RANGE = 4.5f // 弓手/法师出手距离
+        const val MERC_MAGE_RADIUS = 1.5f // 法师范围半径
+        // v4.70 顺手：Boss 二三阶段弹幕密度回退旋钮（默认 1.0 逐值不变；真机手感
+        // 反馈密度过高时改此常量回退环/螺旋发数，不动伤害/间隔/阶段门槛）
+        const val BOSS_DENSITY_MUL = 1.0f
         const val ELITE_ELIXIR_DROP = 0.12f     // 精英怪掉随机药剂概率（Boss 必掉一瓶）
 
         // 宝箱种类
@@ -2949,7 +2979,8 @@ class Game(seed: Long = System.nanoTime()) {
         var lungeCd = 0f             // 潜行怪：扑击冷却（扑击突进复用 mode=1/stateT/chargeDx/chargeDy）
         var circleT = 0f             // 镜像法术型：法阵待爆剩余（>0 时 GameView 在 circleX/Y 画红圈预警）
         var circleX = 0f; var circleY = 0f
-        var allyAggroT = 0f          // 被盟友命中后的转火保持计时（updateAlly 命中时置 ALLY_AGGRO_TIME）
+        var allyAggroT = 0f // 被盟友命中后的转火保持计时（updateAlly 命中时置 ALLY_AGGRO_TIME）
+        var mercAggroT = 0f // v4.70：被雇佣兵命中后的转火保持（同 allyAggroT 口径，独立字段防双随从串扰）
         var helpBuffT = 0f           // 加速状态剩余（呼救/祭司加速术共用；speedMul 挂 HELP_SPEED_MUL）
         var shoutDone = false        // 呼救已触发（一生一次）
         var fleeT = 0f; var fleeCd = 0f   // 哥布林残血逃跑：逃跑剩余 / 冷却
@@ -3032,7 +3063,8 @@ class Game(seed: Long = System.nanoTime()) {
                      var split: Boolean = false, var kind: Int = 0) {
         // kind: 0 普通弹， 1 回旋镖， 2 月刃轮（环绕，v1.12）， 3 爆裂弩（爆炸，v1.12），
         // 4 追踪蜂刺（限速转向，v3.25），5 宠物泡泡（v4.6，命中走 fromTalent 口径），
-        // 6 炮台弹（v4.15，命中走 fromTalent 口径、归技能），7 敌方追踪弹（v4.69 魔王三阶段，限速转向玩家）
+        // 6 炮台弹（v4.15，命中走 fromTalent 口径、归技能），7 敌方追踪弹（v4.69 魔王三阶段，限速转向玩家），
+        // 8 雇佣兵弹（v4.70 弓手/法师，命中走 fromTalent 口径、归盟友 SRC_ALLY）
         var phase = 0
         var outT = 0f
         var ownerId = -1             // v3.2：敌方弹的发射怪 id（供吸血词缀归属；玩家弹不用，-1 = 无来源）
@@ -3381,7 +3413,24 @@ class Game(seed: Long = System.nanoTime()) {
     var allyMaxT = SUMMON_DURATION             // v3.25：本只盟友的总存续（魂契放大后与 allyT 同步；GameView 存续环按此现算）
     var allyDmg = 0                            // 盟友单次命中伤害快照
     private var allyAtkCd = 0f                 // 盟友攻击节拍
-    private var allyFollowing = false          // 跟随迟滞状态（>2.5 格起跟、≤1.2 格停）
+    private var allyFollowing = false // 跟随迟滞状态（>2.5 格起跟、≤1.2 格停）
+    // ---- v4.70：扭蛋机 + 雇佣兵（整局量，入存档尾段 parts[49]；旧档缺省 pity=0/无佣兵）----
+    // 雇佣兵同盟友口径复用 Monster 本体独立持有、绝不进 monsters；区别：有真实血量
+    // （mercHp/mercMaxHp，怪转火/敌弹可打）、跨层保留（generateFloor 只瞬移回玩家身边）、
+    // 伤害快照 mercDmg 雇佣瞬间定死。位置不入档（读档/换层瞬移到玩家身边，同宠物口径）。
+    var gachaPity = 0 // 连续未出武器/防具抽数（0..GACHA_PITY_AT）
+    var gachaPulls = 0 // 本局扭蛋总抽数（结算/观察用）
+    var merc: Monster? = null
+    var mercKind = -1 // 0 剑士 / 1 弓手 / 2 法师，-1 = 未雇佣
+    var mercHp = 0; var mercMaxHp = 0
+    var mercDmg = 0 // 单次命中伤害快照
+    private var mercAtkCd = 0f
+    private var mercFollowing = false
+    fun mercAlive(): Boolean = merc!= null && mercKind in MERC_NAMES.indices && mercHp > 0
+    /** 本层商人展示的雇佣兵职业（层轮换，纯函数不掷随机）。 */
+    fun mercOfferKind(): Int = (effFloor() - 1).mod(MERC_NAMES.size)
+    fun mercPrice(): Int = shopPrice(MERC_PRICE_BASE + MERC_PRICE_PER_FLOOR * effFloor())
+    fun gachaPrice(): Int = shopPrice(GACHA_PRICE)
     // ---- v4.15：机械师炮台（瞬时实体，不入存档、不进 monsters，与 ally 同口径）----
     // 固定部署、不可被怪攻击（地形物口径，怪不索敌它）；同时只存在一座，
     // 再部署顶替；换层/连战换轮/真死/读档消散（dismissAlly 同批收口点）。
@@ -4448,7 +4497,9 @@ class Game(seed: Long = System.nanoTime()) {
         rushShopBathUsed = false; rushShopModsBought = 0
         // v4.0：远征状态整局重置（未存残响/倍率档/抉择落定层/撤离标志全归零）
         expShards = 0; expTier = 0; expLastChoiceFloor = 0; expWithdrawn = false
-        bonusShards = 0   // v4.14：献祭残响加发整局重置
+        bonusShards = 0 // v4.14：献祭残响加发整局重置
+        gachaPity = 0; gachaPulls = 0 // v4.70：扭蛋保底整局重置
+        dismissMerc() // v4.70：雇佣兵不跨局
         // v1.15：改装件背包与吸血池整局重置（武器已换回初始手枪、空槽）
         modBag.fill(0)
         leechPool = 0f; leechFlushT = 0f
@@ -4698,8 +4749,18 @@ class Game(seed: Long = System.nanoTime()) {
     }
 
     fun generateFloor() {
-        dismissAlly(withFx = false)   // v3.5：盟友不跨层——下楼/新局生成新层时消散（瞬时实体不入存档的同口径）
-        clearTurret()                 // v4.15：炮台同口径不跨层
+        dismissAlly(withFx = false) // v3.5：盟友不跨层——下楼/新局生成新层时消散（瞬时实体不入存档的同口径）
+        clearTurret() // v4.15：炮台同口径不跨层
+        // v4.70：雇佣兵跨层保留——位置由 updateMerc 超距瞬移回收；复评修复：上限随玩家
+        // 当前上限重算（保已损比例）+ 跨层回复 15% 上限，防长局快照贬值/治疗税过高
+        if (mercAlive()) {
+            val newMax = max(50, (maxHp * MERC_HP_FRAC).roundToInt())
+            if (newMax > mercMaxHp) {
+                mercHp = max(1, (mercHp.toFloat() * newMax / mercMaxHp).roundToInt())
+                mercMaxHp = newMax
+            }
+            mercHp = min(mercMaxHp, mercHp + max(1, (mercMaxHp * 0.15f).roundToInt()))
+        }
         // v2.4：试炼标志在此消费——下楼时置位的 trialNext 决定本层是否为试炼层，
         // 消费后清零（重试/兜底路径都走同一口径，trialActive 在整层生成期间恒定，
         // 因为 makeMonster 在生成与战斗期都会读它）；试炼门位置每层重掷、先清 -1。
@@ -6569,6 +6630,7 @@ class Game(seed: Long = System.nanoTime()) {
         updateAlly(dt)   // v3.5：盟友在怪物迭代全部结束后的安全段行动（其攻击调 damageMonster 可能杀怪/触发召唤，此时无任何集合迭代在栈上，守 CME 纪律）
         updatePet(dt)    // v4.6：宠物团子跟随/吐泡泡（同安全段；泡泡只入 projectiles 列表，命中结算在 updateProjectiles）
         updateTurret(dt) // v4.15：机械师炮台索敌射击（同安全段；炮台弹只入 projectiles）
+        updateMerc(dt) // v4.70：雇佣兵跟随/助战（同安全段；攻击调 damageMonster 无迭代在栈）
         updateProjectiles(dt)
         updateMagnet(dt)   // v4.2：消耗品磁铁吸附（checkTriggers 拾取判定之前推进浮点位置）
         checkTriggers(dt)
@@ -7261,7 +7323,8 @@ class Game(seed: Long = System.nanoTime()) {
         deathCause = lethalSource
         deathDmg = lethalDmg
         deathFloor = floor
-        dismissAlly(withFx = false)   // v3.5：玩家真正死亡时盟友随契约消散（复活币复活不算死亡，盟友保留）
+        dismissAlly(withFx = false) // v3.5：玩家真正死亡时盟友随契约消散（复活币复活不算死亡，盟友保留）
+        dismissMerc() // v4.70：真死亡雇佣合同终止（复活不算死亡，雇佣兵保留）
         clearTurret()                 // v4.15：炮台随真死消散（复活币保留同盟友）
         shake = max(shake, 0.7f)
         say("你在地牢第 $floor 层倒下了……")
@@ -8896,11 +8959,17 @@ class Game(seed: Long = System.nanoTime()) {
             // 口径——远程开火、扇射、法阵、接触伤害、闪现都按玩家结算，不被转火污染。
             // 远程怪/Boss/镜像/冲锋兽/自爆怪永不转火（见 ALLY_TARGET_TYPES 注释）。
             val allyM = ally
-            val targetingAlly = allyM != null && allyT > 0f && m.type in ALLY_TARGET_TYPES &&
-                allyM.roomCell == m.roomCell &&
-                (m.allyAggroT > 0f || hypot(allyM.fx - m.fx, allyM.fy - m.fy) < dist - 1f)
-            val tdx = if (targetingAlly) allyM!!.fx - m.fx else dx
-            val tdy = if (targetingAlly) allyM!!.fy - m.fy else dy
+            val targetingAlly = allyM!= null && allyT > 0f && m.type in ALLY_TARGET_TYPES &&
+            allyM.roomCell == m.roomCell &&
+            (m.allyAggroT > 0f || hypot(allyM.fx - m.fx, allyM.fy - m.fy) < dist - 1f)
+            // v4.70：雇佣兵转火（同盟友口径：被打过或比玩家近 1 格以上；盟友优先于雇佣兵，
+            // 防双随从仇恨抖动——同一怪同一帧只追一个目标）
+            val mercM = if (mercAlive()) merc else null
+            val targetingMerc =!targetingAlly && mercM!= null && m.type in ALLY_TARGET_TYPES &&
+            mercM.roomCell == m.roomCell &&
+            (m.mercAggroT > 0f || hypot(mercM.fx - m.fx, mercM.fy - m.fy) < dist - 1f)
+            val tdx = when { targetingAlly -> allyM!!.fx - m.fx; targetingMerc -> mercM!!.fx - m.fx; else -> dx}
+            val tdy = when { targetingAlly -> allyM!!.fy - m.fy; targetingMerc -> mercM!!.fy - m.fy; else -> dy}
             val tdist = hypot(tdx, tdy)
             // v3.2：疾影闪现——计时到点、距离在 [BLINK_MIN_DIST, BLINK_MAX_DIST]、视线无遮挡时，
             // 沿玩家方向以 0.1 格小步 moveCircle 推进（撞墙即停、不穿墙不穿柱），最多 BLINK_DIST 格、
@@ -8940,6 +9009,7 @@ class Game(seed: Long = System.nanoTime()) {
             // v3.21：瞬时计时递减（加速剩余 / 转火保持 / 盟友驱散节拍 / 哥布林逃跑冷却）
             if (m.helpBuffT > 0f) m.helpBuffT -= dt
             if (m.allyAggroT > 0f) m.allyAggroT -= dt
+            if (m.mercAggroT > 0f) m.mercAggroT -= dt // v4.70
             if (m.contactCd > 0f) m.contactCd -= dt
             if (m.fleeCd > 0f) m.fleeCd -= dt
             // v3.25：再生词缀——脱战（距上次受击 ≥ REGEN_DELAY）后按秒回血（小数累加器
@@ -9092,11 +9162,11 @@ class Game(seed: Long = System.nanoTime()) {
                             if (!m.isEcho) m.bossPattern++
                             val easyCut = if (difficulty == DIFF_EASY) 2 else 0
                             when (pattern) {
-                                1 -> bossRing(m, (if (m.type == M_DEMON) BOSS_RING_DEMON
-                                    else BOSS_RING_OGRE) - easyCut)
+                                1 -> bossRing(m, ((if (m.type == M_DEMON) BOSS_RING_DEMON
+                                else BOSS_RING_OGRE) * BOSS_DENSITY_MUL).roundToInt() - easyCut) // v4.70 密度旋钮（默认1.0不变）
                                 2 -> {
-                                    m.spiralLeft = (if (m.type == M_DEMON) BOSS_SPIRAL_DEMON
-                                        else BOSS_SPIRAL_OGRE) - easyCut
+                                    m.spiralLeft = ((if (m.type == M_DEMON) BOSS_SPIRAL_DEMON
+                                    else BOSS_SPIRAL_OGRE) * BOSS_DENSITY_MUL).roundToInt() - easyCut // v4.70 密度旋钮
                                     m.spiralT = 0f
                                     m.spiralA = atan2(dy, dx)   // 螺旋自玩家方向起卷
                                     floaters.add(FloatText(m.fx, m.fy - m.radius - 0.4f, 0.7f,
@@ -9480,6 +9550,10 @@ class Game(seed: Long = System.nanoTime()) {
                                 allyT -= ALLY_DESTAB_HIT
                                 spawnParticle(spinAlly.fx, spinAlly.fy, 0xFF9FD8FF.toInt(), 6, 2f)
                             }
+                            // v4.70 复评修复：旋风斩 AoE 同样打雇佣兵（无差别范围伤口径）
+                            if (mercAlive() && hypot(merc!!.fx - m.fx, merc!!.fy - m.fy) <= ORC_SPIN_RANGE + merc!!.radius) {
+                                damageMerc((m.atk * ORC_SPIN_MUL).roundToInt())
+                            }
                         }
                     } else {
                         // v3.21：移动与触发走转火口径（tdx/tdist）——扑盟友时旋风斩照样蓄力
@@ -9762,11 +9836,17 @@ class Game(seed: Long = System.nanoTime()) {
             // v3.21：转火怪贴身盟友——驱散结算：盟友没有血条，命中代价记在存续时间上
             // （每命中 −ALLY_DESTAB_HIT 秒、单怪节拍 ALLY_HIT_CD，复用 contactCd）；
             // 存续归零由 updateAlly 下一帧 dismissAlly 收尾，本处只改 allyT、不动 ally 对象
-            if (targetingAlly && allyM != null && m.contactCd <= 0f &&
-                hypot(allyM.fx - m.fx, allyM.fy - m.fy) <= m.radius + allyM.radius + 0.06f) {
-                m.contactCd = ALLY_HIT_CD
-                allyT -= ALLY_DESTAB_HIT
-                spawnParticle(allyM.fx, allyM.fy, 0xFF9FD8FF.toInt(), 6, 2f)
+            if (targetingAlly && allyM!= null && m.contactCd <= 0f &&
+            hypot(allyM.fx - m.fx, allyM.fy - m.fy) <= m.radius + allyM.radius + 0.06f) {
+            m.contactCd = ALLY_HIT_CD
+            allyT -= ALLY_DESTAB_HIT
+            spawnParticle(allyM.fx, allyM.fy, 0xFF9FD8FF.toInt(), 6, 2f)
+            }
+            // v4.70：转火怪贴身雇佣兵——真实扣血（怪攻击全额、无护甲），节拍同盟友驱散
+            if (targetingMerc && mercM!= null && m.contactCd <= 0f &&
+            hypot(mercM.fx - m.fx, mercM.fy - m.fy) <= m.radius + mercM.radius + 0.06f) {
+            m.contactCd = ALLY_HIT_CD
+            damageMerc(m.atk)
             }
 
             // 接触伤害：全局节拍——不管几只怪贴身，玩家每 0.5 秒最多吃一次接触伤害
@@ -9945,7 +10025,16 @@ class Game(seed: Long = System.nanoTime()) {
                     // v4.6：宠物泡泡（kind=5）走 fromTalent 口径（同盟友：计击杀/连击/掉落，
                     // 无暴击无状态、不吃直击乘区）；其余玩家弹口径不变
                     if (p.kind == 5) damageMonster(hit, p.dmg, angle, 1.0f, 0, -1, 0, fromTalent = true, src = SRC_PET)   // v4.7：团子泡泡归宠物
-                    else if (p.kind == 6) damageMonster(hit, p.dmg, angle, 1.0f, 0, -1, 0, fromTalent = true, src = SRC_SKILL)   // v4.15：炮台弹归技能（不记武器熟练）
+                    else if (p.kind == 6) damageMonster(hit, p.dmg, angle, 1.0f, 0, -1, 0, fromTalent = true, src = SRC_SKILL) // v4.15：炮台弹归技能（不记武器熟练）
+                    else if (p.kind == 8) { // v4.70：雇佣兵弹归盟友；法师弹命中溅射半径内其余怪（半伤）
+                    damageMonster(hit, p.dmg, angle, 1.0f, 0, -1, 0, fromTalent = true, src = SRC_ALLY)
+                    if (mercKind == 2) {
+                    val splash = monsters.filter { it!== hit && it.roomCell == playerCell() &&
+                    it.hp > 0 && hypot(it.fx - hit.fx, it.fy - hit.fy) <= MERC_MAGE_RADIUS}
+                    for (sm in splash) damageMonster(sm, max(1, p.dmg / 2),
+                    atan2(sm.fy - hit.fy, sm.fx - hit.fx), 1.0f, 0, -1, 0, fromTalent = true, src = SRC_ALLY)
+                    }
+                    }
                     else damageMonster(hit, p.dmg, angle, 3.5f, p.crit, p.effect, p.dmg, srcType = p.srcType, srcEvolved = p.srcEvolved, srcSlayerMul = p.srcSlayerMul, srcLeechRate = p.srcLeechRate)
                     // 传说武器：命中分裂出两发小弹（不再二次分裂）
                     // v1.7.8：迭代中只进暂存队列，循环结束后统一并入（直接 add 会 CME）
@@ -9970,13 +10059,19 @@ class Game(seed: Long = System.nanoTime()) {
                     }
                 }
             }
-            if (!kill && !p.fromPlayer) {
-                if (rollT <= 0f && hypot(fx - p.fx, fy - p.fy) <= PLAYER_RADIUS + 0.14f) {
-                    // v3.2：敌方弹按 ownerId 找回发射怪作吸血归属（怪已死/不存在则无归属、不回血）
-                    // v3.7：同一归属兼作死因来源，动作名「远程攻击」；无主弹死因记「无主的流弹」
-                    damagePlayer(p.dmg, if (p.ownerId >= 0) monsters.firstOrNull { it.id == p.ownerId } else null, "远程攻击")
-                    kill = true
-                }
+            if (!kill &&!p.fromPlayer) {
+            if (rollT <= 0f && hypot(fx - p.fx, fy - p.fy) <= PLAYER_RADIUS + 0.14f) {
+            // v3.2：敌方弹按 ownerId 找回发射怪作吸血归属（怪已死/不存在则无归属、不回血）
+            // v3.7：同一归属兼作死因来源，动作名「远程攻击」；无主弹死因记「无主的流弹」
+            // v4.70：追踪弹（kind=7）动作名单列「追踪弹」，死因/最近受击可分辨占比（承伤分类仍归远程）
+            damagePlayer(p.dmg, if (p.ownerId >= 0) monsters.firstOrNull { it.id == p.ownerId} else null,
+            if (p.kind == 7) "追踪弹" else "远程攻击")
+            kill = true
+            } else if (mercAlive() && merc!!.roomCell == playerCell() &&
+            hypot(merc!!.fx - p.fx, merc!!.fy - p.fy) <= merc!!.radius + 0.14f) {
+            damageMerc(p.dmg) // v4.70：敌弹可打雇佣兵（挡弹口径：先到先吃，不穿透到玩家）
+            kill = true
+            }
             }
             if (kill) dead.add(p)
         }
@@ -10748,7 +10843,187 @@ class Game(seed: Long = System.nanoTime()) {
     }
 
     /** 商店购买：kind 0=武器 1=药水 2=复活币 3=改装件（v1.15） 4=防具（v2.7）。返回结果文案。 */
-    fun buyFromShop(kind: Int): String {
+   
+// ================= v4.70：扭蛋机 + 雇佣兵 =================
+
+/** 雇佣兵清场收口（解雇/阵亡/真死/新局/读档重建共用；不返金）。 */
+private fun dismissMerc() {
+merc = null; mercKind = -1; mercHp = 0; mercMaxHp = 0; mercDmg = 0
+mercAtkCd = 0f; mercFollowing = false
+}
+
+/** 雇佣兵受击（转火接触/敌弹）：扣血、闪白、阵亡播报并清场。 */
+private fun damageMerc(dmg: Int) {
+if (!mercAlive() || dmg <= 0) return
+mercHp -= dmg
+merc!!.flashT = 0.12f
+spawnParticle(merc!!.fx, merc!!.fy, 0xFFFFD76E.toInt(), 5, 1.8f)
+if (mercHp <= 0) {
+val name = MERC_NAMES[mercKind]
+spawnParticle(merc!!.fx, merc!!.fy, 0xFFFFD76E.toInt(), 16, 2.6f)
+floaters.add(FloatText(merc!!.fx, merc!!.fy - 0.9f, 1.2f, "$name 阵亡！", 0xFFFF8A8A.toInt(), true))
+say("⚔ 雇佣兵$name 阵亡了——合同终止，不可复活（可在商人处再雇）。")
+sfx("hurt")
+dismissMerc()
+}
+}
+
+/** 当前雇佣兵单次伤害现算（盟友在场 ×0.7 衰减；快照本身不改）。 */
+fun mercHitDamage(): Int =
+if (!mercAlive()) 0 else max(1, (mercDmg *
+(if (ally!= null && allyT > 0f) MERC_ALLY_DECAY else 1f)).roundToInt())
+
+/**
+* 雇佣兵单帧行为（updateMonsters 之后的安全段，同盟友口径）：
+* 同房 MERC_RANGE 内最近怪为目标——剑士贴身砍、弓手/法师保持距离射 kind=8 弹
+* （法师命中溅射）；无目标跟随玩家（迟滞同盟友）；超距/换层瞬移回玩家身边
+* （跨层保留的落点回收）。命中挂 mercAggroT 转火标记。
+*/
+private fun updateMerc(dt: Float) {
+val a = merc?: return
+if (!mercAlive()) { dismissMerc(); return}
+if (mercAtkCd > 0f) mercAtkCd -= dt
+if (a.flashT > 0) a.flashT -= dt
+val pc = playerCell()
+a.roomCell = pc
+if (hypot(fx - a.fx, fy - a.fy) > 9f) { a.fx = fx - 0.8f; a.fy = fy + 0.4f}
+var target: Monster? = null; var bestD = MERC_RANGE
+for (m in monsters) {
+if (m.roomCell!= pc || m.hp <= 0) continue
+val d = hypot(m.fx - a.fx, m.fy - a.fy)
+if (d < bestD) { bestD = d; target = m}
+}
+val t = target
+if (t!= null) {
+val dx = t.fx - a.fx; val dy = t.fy - a.fy
+val dist = hypot(dx, dy)
+if (dist > 0.001f) a.faceAngle = atan2(dy, dx)
+val reach = if (mercKind == 0) a.radius + t.radius + 0.15f else MERC_ARCHER_RANGE
+if (dist <= reach) {
+if (mercAtkCd <= 0f) {
+mercAtkCd = MERC_ATK_CD[mercKind]
+t.mercAggroT = ALLY_AGGRO_TIME
+if (mercKind == 0) {
+damageMonster(t, mercHitDamage(), a.faceAngle, 1.5f, fromTalent = true, src = SRC_ALLY)
+} else {
+projectiles.add(Projectile(a.fx, a.fy - 0.15f,
+cos(a.faceAngle) * 8f, sin(a.faceAngle) * 8f,
+mercHitDamage(), true, life = 0.9f, kind = 8))
+sfx("shoot")
+}
+}
+} else if (dist > 0.001f) {
+chaseMove(a, dx / dist, dy / dist, playerSpeed(), dt)
+}
+} else {
+val dx = fx - a.fx; val dy = fy - a.fy
+val dist = hypot(dx, dy)
+if (dist > SUMMON_FOLLOW_DIST) mercFollowing = true
+if (dist <= SUMMON_STOP_DIST) mercFollowing = false
+if (mercFollowing && dist > 0.001f) {
+a.faceAngle = atan2(dy, dx)
+chaseMove(a, dx / dist, dy / dist, playerSpeed(), dt)
+}
+}
+}
+
+/** 扭蛋品质封顶重掷：rollWeapon/rollArmor 结果超稀有则重掷（战斗流，上限 24 次后钳制）。 */
+private fun gachaWeapon(): Weapon {
+var w = rollWeapon(rng = rnd); var guard = 0
+while (w.rarity > GACHA_RARITY_CAP && guard++ < 24) w = rollWeapon(rng = rnd)
+if (w.rarity > GACHA_RARITY_CAP) { w.rarity = GACHA_RARITY_CAP; w.split = false; w.durability = w.durabilityMax()}
+return w
+}
+private fun gachaArmor(): ArmorPiece {
+var ap = rollArmor(rng = rnd); var guard = 0
+while (ap.rarity > GACHA_RARITY_CAP && guard++ < 24) ap = rollArmor(rng = rnd)
+if (ap.rarity > GACHA_RARITY_CAP) {
+ap.rarity = GACHA_RARITY_CAP
+ap.def = armorPieceDef(ap.slot, ap.rarity, effFloor())
+rollArmorAffixes(ap, rnd)
+}
+return ap
+}
+
+/**
+* v4.70 扭蛋一抽（商人面板调用）：扣金、战斗流掷点、保底计数维护。
+* 返回结果文案（金币不足不扣不掷）。装备落地拾取不强制换装。
+*/
+fun pullGacha(): String {
+val price = gachaPrice()
+if (gold < price) return "金币不够（扭蛋需要 $price）。"
+gold -= price; gachaPulls++
+val pityNow = gachaPity >= GACHA_PITY_AT
+val roll = rnd.nextInt(100)
+val kind = when {
+pityNow -> if (rnd.nextBoolean()) 0 else 1 // 保底：武器/防具各半
+roll < 25 -> 0; roll < 40 -> 1; roll < 55 -> 2; roll < 85 -> 3; else -> 4
+}
+val px = fx.toInt().coerceIn(0, W - 1); val py = fy.toInt().coerceIn(0, H - 1)
+val msg = when (kind) {
+0 -> { val w = gachaWeapon()
+dropGroundItem(Item(I_WEAPON, px, py, w.power, w.type, w))
+"扭蛋开出武器！已落在脚下（不自动换装）。"}
+1 -> { val ap = gachaArmor()
+dropGroundItem(armorItem(px, py, ap))
+"扭蛋开出防具！已落在脚下（不自动换装）。"}
+2 -> { val ek = rnd.nextInt(ELIX_NAMES.size)
+if (gainElixir(ek)) "扭蛋开出${ELIX_NAMES[ek]}（现有 ${elixirCount(ek)} 瓶）。"
+else { gold += GACHA_REFUND; "${ELIX_NAMES[ek]}已满，扭蛋折返 $GACHA_REFUND 金币。"}}
+3 -> { // 材料包：铁矿石×2 + 药草/皮革各1（精华不入池，守高级合成门槛）
+ironOre = min(MATERIAL_CAP, ironOre + 2)
+herbs = min(MATERIAL_CAP, herbs + 1)
+leather = min(MATERIAL_CAP, leather + 1)
+"扭蛋开出材料包：铁矿石×2、药草×1、皮革×1。"}
+else -> { gold += GACHA_REFUND
+if (potions < potionCap()) { potions++; "扭蛋开出治疗药水×1，并返 $GACHA_REFUND 金币。"}
+else "药水包已满，扭蛋返 $GACHA_REFUND 金币。"}
+}
+gachaPity = if (kind <= 1) 0 else min(GACHA_PITY_AT, gachaPity + 1)
+say("🎰 $msg（保底进度 $gachaPity/$GACHA_PITY_AT）")
+sfx("levelup")
+return msg + "（保底 $gachaPity/$GACHA_PITY_AT）"
+}
+
+/** v4.70 雇佣本层展示职业（商人面板）：扣金、快照血量/伤害、生成随从。 */
+fun hireMerc(): String {
+if (mercAlive()) return "已经有一名雇佣兵了（${MERC_NAMES[mercKind]}，血量 $mercHp/$mercMaxHp）。"
+val price = mercPrice()
+if (gold < price) return "金币不够（雇佣需要 $price）。"
+gold -= price
+mercKind = mercOfferKind()
+mercMaxHp = max(50, (maxHp * MERC_HP_FRAC).roundToInt())
+mercHp = mercMaxHp
+mercDmg = max(1, (weaponHitDamage(weapon) * MERC_DMG_FRAC[mercKind]).roundToInt())
+merc = Monster(MERC_ID, MERC_TYPES[mercKind], fx - 0.8f, fy + 0.4f,
+mercHp, mercMaxHp, 0, 0, 0, 0, playerCell(), false)
+mercAtkCd = 0f; mercFollowing = false
+say("⚔ ${MERC_NAMES[mercKind]} 加入队伍！血量 $mercMaxHp、单次伤害 $mercDmg，跨层跟随至阵亡。")
+sfx("levelup")
+return "雇佣${MERC_NAMES[mercKind]}成功！血量 $mercMaxHp，单次伤害 $mercDmg。"
+}
+
+/** v4.70 商人处治疗雇佣兵（40 金回满，吃 shopPrice）。 */
+fun healMerc(): String {
+if (!mercAlive()) return "没有雇佣兵需要治疗。"
+if (mercHp >= mercMaxHp) return "${MERC_NAMES[mercKind]} 血量已满。"
+val price = shopPrice(MERC_HEAL_PRICE)
+if (gold < price) return "金币不够（治疗需要 $price）。"
+gold -= price; mercHp = mercMaxHp
+say("⚔ ${MERC_NAMES[mercKind]} 治疗完毕，血量回满 $mercMaxHp。")
+return "${MERC_NAMES[mercKind]} 已回满血量。"
+}
+
+/** v4.70 解雇（免费不返金）。 */
+fun dismissMercByPlayer(): String {
+if (!mercAlive()) return "没有雇佣兵。"
+val name = MERC_NAMES[mercKind]
+dismissMerc()
+say("⚔ $name 离队了（解雇不返金币）。")
+return "$name 已离队。"
+}
+
+ fun buyFromShop(kind: Int): String {
         return when (kind) {
             0 -> {
                 val w = shopWeapon
@@ -12605,6 +12880,11 @@ class Game(seed: Long = System.nanoTime()) {
         // v4.68 修复轮：尾部提示段（parts[48]：空响已提示 bit0 + 地貌首踏已播报 bit1）
         // ——48 段旧档缺省 0；入档保「每层一次」读档不重播（复评缺陷修复）。
         sb.append(';').append((if (secretHintShown) 1 else 0) or (if (terrainHintShown) 2 else 0))
+        // v4.70：尾部扭蛋/雇佣兵段（parts[49]：pity,总抽数,职业,当前血,上限血,伤害快照）
+        // ——49 段旧档缺省 pity=0/无佣兵（零迁移）；位置不入档，读档瞬移回玩家身边。
+        sb.append(';').append("$gachaPity,$gachaPulls,${if (mercAlive()) mercKind else -1}," +
+        "${if (mercAlive()) mercHp else 0},${if (mercAlive()) mercMaxHp else 0}," +
+        "${if (mercAlive()) mercDmg else 0}")
         return sb.toString()
     }
 
@@ -12775,9 +13055,24 @@ class Game(seed: Long = System.nanoTime()) {
             // v4.68：提示段（parts[48]，旧档缺省 0；未知位降级清掉）
             var nHintFlags = 0
             if (parts[0] == "v14" && parts.size > 48 && parts[48].isNotEmpty()) {
-                nHintFlags = parts[48].toInt()
-                if (nHintFlags < 0) bad()
-                nHintFlags = nHintFlags and 3
+            nHintFlags = parts[48].toInt()
+            if (nHintFlags < 0) bad()
+            nHintFlags = nHintFlags and 3
+            }
+            // v4.70：扭蛋/雇佣兵段（parts[49]，旧档缺省 pity=0/无佣兵；非法值降级清掉
+            // 不判整档损坏——外观/服务段 fail-open 同手动图钉口径，防前向兼容误杀）
+            var nGachaPity = 0; var nGachaPulls = 0
+            var nMercKind = -1; var nMercHp = 0; var nMercMaxHp = 0; var nMercDmg = 0
+            if (parts[0] == "v14" && parts.size > 49 && parts[49].isNotEmpty()) {
+            val gf = parts[49].split(",").map { it.toIntOrNull()?: -999}
+            if (gf.size >= 6 && gf.all { it!= -999}) {
+            nGachaPity = gf[0].coerceIn(0, GACHA_PITY_AT)
+            nGachaPulls = gf[1].coerceIn(0, 99999)
+            if (gf[2] in MERC_NAMES.indices && gf[3] in 1..99999 &&
+            gf[4] in gf[3]..99999 && gf[5] in 1..99999) {
+            nMercKind = gf[2]; nMercHp = gf[3]; nMercMaxHp = gf[4]; nMercDmg = gf[5]
+            }
+            }
             }
             // v3.27：守望者段（v14 尾部 parts[34]：岑望初见标记,相遇次数）——纯对话状态、
             // 不影响任何复现，在此只读入临时量，落定阶段统一写入；34 段及更早的旧档
@@ -13574,8 +13869,16 @@ class Game(seed: Long = System.nanoTime()) {
             contractId = nContract   // v3.26：契约落定（解析期已借用同值；无契约段的旧档为默认 NONE）
             factorMask = nFactorMask   // v4.67：因子落定（47 段旧档为 0）
             factorPointsSnap = nFactorPoints   // v4.69：点数快照落定
-            secretHintShown = nHintFlags and 1 != 0   // v4.68 提示标志落定
-            terrainHintShown = nHintFlags and 2 != 0
+            secretHintShown = nHintFlags and 1!= 0 // v4.68 提示标志落定
+            terrainHintShown = nHintFlags and 2!= 0
+            // v4.70：扭蛋/雇佣兵落定（位置瞬移回玩家身边，updateMerc 超距回收同口径）
+            gachaPity = nGachaPity; gachaPulls = nGachaPulls
+            dismissMerc()
+            if (nMercKind in MERC_NAMES.indices) {
+            mercKind = nMercKind; mercHp = nMercHp; mercMaxHp = nMercMaxHp; mercDmg = nMercDmg
+            merc = Monster(MERC_ID, MERC_TYPES[nMercKind], fx - 0.8f, fy + 0.4f,
+            nMercHp, nMercMaxHp, 0, 0, 0, 0, playerCell(), false)
+            }
             talents.clear(); talents.addAll(nTalents)
             // v1.8：NPC 状态写入（v4 旧档为默认值）
             forgeLevel = nForgeLevel; smithMet = nSmithMet
