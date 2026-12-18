@@ -13240,17 +13240,19 @@ return "$name 已离队。"
             // v4.72：parts[50] 键值段优先（正源）；解析失败/缺失保留上方位置段结果。
             // 未知键忽略、重复键后者胜、单项非法只清该项不判整档损坏。
             if (parts[0] == "v14" && parts.size > 50 && parts[50].contains('=')) {
-            val kv = HashMap<String, Int>()
+            val kv = HashMap<String, Int>(); val present = HashSet<String>()
             for (tok in parts[50].split(",")) {
             val eq = tok.indexOf('=')
             if (eq <= 0) continue
+            present.add(tok.substring(0, eq))
             val v = tok.substring(eq + 1).toIntOrNull() ?: continue
             kv[tok.substring(0, eq)] = v
             }
-            if (kv.isNotEmpty()) {
-            nGachaPity = (kv["p"] ?: 0).coerceIn(0, GACHA_PITY_AT)
-            nGachaPulls = (kv["n"] ?: 0).coerceIn(0, 99999)
-            nMercCrossed = kv["x"] == 1
+            // v4.72 diff审查P1修复：仅键存在才覆盖位置段（缺键保留镜像，非法值清该项）
+            if ("p" in present) nGachaPity = (kv["p"] ?: 0).coerceIn(0, GACHA_PITY_AT)
+            if ("n" in present) nGachaPulls = (kv["n"] ?: 0).coerceIn(0, 99999)
+            if ("x" in present) nMercCrossed = kv["x"] == 1
+            if (present.any { it in setOf("k", "h", "m", "d") }) {
             val kk = kv["k"] ?: -1; val hh = kv["h"] ?: 0
             val mm = kv["m"] ?: 0; val dd = kv["d"] ?: 0
             if (kk in MERC_NAMES.indices && hh in 1..99999 && mm in hh..99999 && dd in 1..99999) {

@@ -4099,7 +4099,7 @@ class MainActivity : Activity() {
                         .putInt("skin_sel_$ch", next)
                         .apply()
                     // v4.72：收集里程碑纯展示（不发残响/不进成就表，成就 id 已冻结）
-                    val charFull = Integer.bitCount(skinUnlockedMask(ch)) >= Game.SKIN_PER_CHAR
+                    val charFull = Integer.bitCount(skinUnlockedMask(ch) and 0b111) >= Game.SKIN_PER_CHAR
                     val allFull = skinCollectedTotal() >= Game.CHAR_NAMES.size * Game.SKIN_PER_CHAR
                     Toast.makeText(this, when {
                         allFull -> "🎨 万色归一！21 套皮肤全收集（纯展示，无数值加成）"
