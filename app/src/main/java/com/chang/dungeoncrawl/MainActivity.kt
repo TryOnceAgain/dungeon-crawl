@@ -106,6 +106,7 @@ class MainActivity : Activity() {
     private lateinit var updateBtn: Button
     private lateinit var settingsBtn: Button
     private lateinit var metaBtn: Button   // v2.1：开始画面「局外成长」入口
+    private lateinit var campBtn: Button   // v4.65：开始画面「营地」入口（与设置/局外成长同行三等分）
     private lateinit var achBtn: Button   // v2.5：开始画面「成就」入口
     private lateinit var codexBtn: Button   // v3.1：开始画面「图鉴」入口
     private lateinit var statsBtn: Button   // v3.4：开始画面「战绩」入口（与成就/图鉴同排三等分）
@@ -1373,6 +1374,7 @@ class MainActivity : Activity() {
         updateBtn = menuButton("检查更新", MenuBtnStyle.WEAK)
         settingsBtn = menuButton("设置", MenuBtnStyle.NORMAL)
         metaBtn = menuButton("局外成长", MenuBtnStyle.NORMAL)   // v2.1
+        campBtn = menuButton("🏕 营地", MenuBtnStyle.NORMAL)   // v4.65
         achBtn = menuRowButton("成就")   // v2.5（v3.4 改档案行三等分小按钮）
         codexBtn = menuRowButton("图鉴", leftMarginDp = 8)   // v3.1（同上）
         statsBtn = menuRowButton("战绩", leftMarginDp = 8)   // v3.4
@@ -1612,11 +1614,16 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
         }
+        // v4.65：营地加入系统行改三等分（评审团清单轮共识：零新增行、纵向不增长，
+        // 每格热区仍 ≥48dp；档案行保留不动，营地内另有档案聚合入口）
         settingsBtn.layoutParams = LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        campBtn.layoutParams = LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) }
         metaBtn.layoutParams = LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) }
         sysRow.addView(settingsBtn)
+        sysRow.addView(campBtn)
         sysRow.addView(metaBtn)
         startMenu.addView(sysRow)
         // v3.4：档案三入口（成就/图鉴/战绩）改一行三等分——开始画面全宽按钮已达 6 个，
@@ -1683,6 +1690,7 @@ class MainActivity : Activity() {
         updateBtn.setOnClickListener { Sfx.play("click"); Updater.check(this, manual = true) }
         settingsBtn.setOnClickListener { Sfx.play("click"); openSettings(fromPause = false) }
         metaBtn.setOnClickListener { Sfx.play("click"); openMetaPanel() }
+        campBtn.setOnClickListener { Sfx.play("click"); openCampPanel() }   // v4.65
         achBtn.setOnClickListener { Sfx.play("click"); openAchPanel() }
         codexBtn.setOnClickListener { Sfx.play("click"); openCodexPanel() }
         statsBtn.setOnClickListener { Sfx.play("click"); openStatsPanel() }
@@ -3609,6 +3617,153 @@ class MainActivity : Activity() {
      * 六系各一张卡：系名/等级、当前效果 → 下一级效果、成本按钮（满级 MAX、余额不足置灰）。
      * 升级即时写 prefs 并原地刷新余额与全部卡片。
      */
+    // ---------------- v4.65 营地/大厅（元气骑士借鉴批：NPC常驻名册/工坊配方预览/图鉴档案聚合） ----------------
+
+    /**
+     * v4.65 营地：纯只读聚合层（评审团清单轮 5/5 选 A、否 B 开局补给——祝福/补给是
+     * 新的局输入，不进种子链就破同码同局确定性，进链则动挑战码格式，单独立项）。
+     * 零数值、零存档字段、零 prefs 写入：残响/天赋/图鉴/成就/纪录全部现读现有口径，
+     * NPC 相遇状态派生自既有 npc_met_* 档案标记（与图鉴故人志页同源），配方预览读
+     * 局内合成同一数据源（craftPotionCostText/craftGearCostText），不建第二套表。
+     * NPC 服务与合成均标注「局内」，营地不提供可点击服务，防假大厅误解。
+     * 子面板（局外成长/成就/图鉴/战绩/名人堂）复用开始画面同一 handler、叠在营地
+     * 之上打开，关闭后自然回营地（返回栈正确）；开始画面档案行保留不动。
+     */
+    private fun openCampPanel() {
+        if (!canShowDialog()) return
+        val panel = dialogPanel()
+        panel.addView(dialogTitle("🏕 营地"))
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        panel.addView(UiKit.listScroll(this, content, maxFrac = 0.72f))
+        fun body(text: String, color: Int = UiKit.textSub, bold: Boolean = false) =
+            TextView(this).apply {
+                this.text = text
+                textSize = UiKit.textSmall
+                setTextColor(color)
+                if (bold) typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, dp(2), 0, dp(2))
+            }
+        // ① 篝火摘要：残响 / 六系天赋总进度 / 图鉴完成度 / 成就 / 最深纪录（只读现算）
+        content.addView(UiKit.sectionHeader(this, "🔥 篝火"))
+        val metaSum = metaLevels().sum()
+        val metaMax = Game.META_NAMES.size * Game.META_MAX_LV
+        val (codexGot, codexTotal) = codexTotals()
+        val codexPct = if (codexTotal > 0) codexGot * 100 / codexTotal else 0
+        val achGot = Game.ACH_NAMES.indices.count { achDate(it) != null }
+        val deepest = maxOf(prefs.getInt("rec_deepest", 0),
+            prefs.getInt("endless_deepest", 0), prefs.getInt("abyss_deepest", 0))
+        val fireCard = UiKit.listCard(this, accent = UiKit.gold)
+        fireCard.addView(body(
+            "残响 ${Game.fmtNum(metaShards())} · 六系天赋 $metaSum/$metaMax 级\n" +
+                "图鉴 $codexGot/$codexTotal（$codexPct%）· 成就 $achGot/${Game.ACH_NAMES.size}" +
+                " · 最深纪录 ${deepest} 层",
+            UiKit.textMain, bold = true))
+        fireCard.addView(body("下地牢前先在篝火边坐坐——成长、故人、配方与档案都在这里。"))
+        content.addView(fireCard)
+        content.addView(dialogJellyButton("局外成长（残响强化六系）", primary = true) {
+            openMetaPanel()
+        })
+        // ② 常驻 NPC 名册：已相遇显姓名/服务/营地台词，未相遇只显职衔防剧透
+        content.addView(UiKit.sectionHeader(this, "🧑‍🤝‍🧑 营地故人"))
+        data class CampNpc(val key: String, val title: String, val name: String,
+                           val services: String, val line: String)
+        val npcs = listOf(
+            CampNpc("smith", "🔨 铁匠", "崔三娘",
+                "局内服务：开刃 · 武器进化/洗练 · 修理强化 · 洗点 · 委托",
+                StoryText.CAMP_SMITH),
+            CampNpc("veteran", "🏹 前辈", "罗安",
+                "局内服务：治疗 · 药水 · 旧地图 · 委托",
+                StoryText.CAMP_VETERAN),
+            CampNpc("watcher", "👁 守望者", "岑望",
+                "局内相遇：守望深渊的故人，听他讲封印旧事",
+                StoryText.CAMP_WATCHER),
+            CampNpc("herbalist", "🌿 药剂师", "白芷",
+                "局内服务：定向药剂 · 材料回收 · 采药委托",
+                StoryText.CAMP_HERBALIST),
+            CampNpc("storyteller", "📖 说书人", "陆九章",
+                "局内服务：听书得经验 · 残卷故人志",
+                StoryText.CAMP_STORYTELLER))
+        val metCount = npcs.count { prefs.getBoolean("npc_met_${it.key}", false) }
+        content.addView(body("已相遇 $metCount/${npcs.size} —— 故人们在地牢里等你，营地只记名册。"))
+        for (npc in npcs) {
+            val met = prefs.getBoolean("npc_met_${npc.key}", false)
+            val card = UiKit.listCard(this,
+                accent = if (met) UiKit.gold else null, disabled = !met)
+            if (met) {
+                card.addView(body("${npc.title} · ${npc.name}（已相遇）",
+                    UiKit.textMain, bold = true))
+                card.addView(body(npc.services))
+                card.addView(body("「${npc.line}」", UiKit.paleGold))
+            } else {
+                card.addView(body("${npc.title} · ？？？（尚未相遇）",
+                    UiKit.textMain, bold = true))
+                card.addView(body("在地牢的随机房间里与他相遇后，名册会亮起。"))
+            }
+            content.addView(card)
+        }
+        // ③ 工坊/合成台：配方全表只读预览（同一数据源），合成仍在局内背包
+        content.addView(UiKit.sectionHeader(this, "⚗ 工坊 · 配方预览"))
+        val shopCard = UiKit.listCard(this)
+        shopCard.addView(body(
+            "材料：药草/皮革为怪物掉落 · 铁矿石出自精英/Boss/补给箱/分解装备 · " +
+                "精华只出精英/Boss。合成在局内背包进行（100% 成功），营地只看配方。"))
+        val potionNames = arrayOf("药水（回 40% 生命）", "大药水（回 70% 生命）",
+            "狂暴药剂（20 秒伤害+25%）", "护盾药剂（30% 生命护盾）")
+        shopCard.addView(body("药品合成", UiKit.gold, bold = true))
+        for (kind in potionNames.indices) {
+            shopCard.addView(body("· ${potionNames[kind]} — ${game.craftPotionCostText(kind)}"))
+        }
+        shopCard.addView(body("武器合成（品质定档，类型可选/随机，词条随机）",
+            UiKit.gold, bold = true))
+        for (rarity in 1..4) {
+            // craftGearCostText 已含层锁后缀，不再重复拼接（云机实拍发现）
+            shopCard.addView(body("· ${Game.RARITY_NAMES[rarity]}武器 — " +
+                game.craftGearCostText(rarity, false)))
+        }
+        shopCard.addView(body("防具合成（槽位可选，套装随机）", UiKit.gold, bold = true))
+        for (rarity in 1..4) {
+            shopCard.addView(body("· ${Game.RARITY_NAMES[rarity]}防具 — " +
+                game.craftGearCostText(rarity, true)))
+        }
+        content.addView(shopCard)
+        // ④ 档案聚合：四入口复用开始画面 handler，徽章数现算
+        content.addView(UiKit.sectionHeader(this, "📚 档案"))
+        val hofGot = Game.HOF_KEYS.count {
+            Game.hofDecode(prefs.getString(it, null)) != null
+        }
+        val claimable = codexClaimableMask()
+        val claimN = Integer.bitCount(claimable)
+        fun archiveRow(left: Pair<String, () -> Unit>, right: Pair<String, () -> Unit>) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            for ((i, item) in listOf(left, right).withIndex()) {
+                val b = dialogJellyButton(item.first) { item.second() }
+                b.layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ).apply { topMargin = dp(8); if (i > 0) leftMargin = dp(8) }
+                row.addView(b)
+            }
+            content.addView(row)
+        }
+        archiveRow(
+            "成就 $achGot/${Game.ACH_NAMES.size}" to { openAchPanel() },
+            "图鉴 $codexPct%" + (if (claimN > 0) " ●$claimN" else "") to { openCodexPanel() })
+        archiveRow(
+            "战绩 · 最深 ${deepest} 层" to { openStatsPanel() },
+            "名人堂 $hofGot/${Game.HOF_KEYS.size}" to { openHallOfFamePanel() })
+        val dialogRef = arrayOfNulls<Dialog>(1)
+        panel.addView(dialogJellyButton("离开营地", primary = true) {
+            dialogRef[0]?.dismiss()
+        })
+        val d = panelDialog(panel)
+        dialogRef[0] = d
+        d.show()
+    }
+
     private fun openMetaPanel() {
         if (!canShowDialog()) return
         val panel = dialogPanel()

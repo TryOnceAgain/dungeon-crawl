@@ -13232,6 +13232,12 @@ object StoryText {
     const val SMITH_FORGE_OK = "听这声儿——脆生。下一回，它替你说话。"
     const val SMITH_FORGE_FIRST = "我调的不只是刀，是你握刀的手。换了家伙，一样使。"
     const val SMITH_FORGE_POOR = "钱不够就去多砍两只。炉子不赊账——赊账的人，都没回来过。"
+    // v4.65 营地名册台词（已相遇才显示；营地只读聚合，服务仍在局内）
+    const val CAMP_SMITH = "炉子给你留着火。刀钝了、甲破了，下去找我——别拿命省钱。"
+    const val CAMP_VETERAN = "营地的风比井底干净。坐会儿，听我把第七层的事再讲一遍。"
+    const val CAMP_WATCHER = "我守的口子在下面，心却总往篝火边飘。你活着回来，就是好消息。"
+    const val CAMP_HERBALIST = "药草晒在篝火边。缺药了下去找我，采药的委托也一直有效。"
+    const val CAMP_STORYTELLER = "书摊摆好了。地牢里的事，讲一遍，就少一分怕。"
     const val SMITH_LEAVE = "去吧。刀钝了就回来——别拿命省钱。"
     const val SMITH_AGAIN = "又是你。活着就好——刀呢，给我看看。"
     const val SMITH_MAXED = "你那把家伙，现在比我爹打的还利。去吧，别在我这儿耗着。"
