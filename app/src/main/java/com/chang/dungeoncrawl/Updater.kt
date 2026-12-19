@@ -78,6 +78,7 @@ object Updater {
     }
 
     fun check(activity: Activity, manual: Boolean) {
+        if (BuildChannel.STORE_BUILD) return   // v4.75 商店版双保险：入口短路，绝不联网查更新
         if (!UpdateLogic.autoCheckAllowed(autoCheckOn(activity), manual)) return   // v4.50
         if (!checking.compareAndSet(false, true)) return
         if (manual) Toast.makeText(activity, "正在检查更新…", Toast.LENGTH_SHORT).show()
@@ -114,6 +115,7 @@ object Updater {
 
     /** MainActivity.onResume 调用：授权页返回后若有待装新版且已授权，自动续下载/安装。 */
     fun onResume(activity: Activity) {
+        if (BuildChannel.STORE_BUILD) return   // v4.75 商店版双保险：不续装
         val p = prefs(activity)
         val code = p.getInt(KEY_PENDING_CODE, 0)
         if (code <= installedCode(activity)) return

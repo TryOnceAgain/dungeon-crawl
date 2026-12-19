@@ -21,15 +21,38 @@ TARGET_SDK=$(ver targetSdk)
 [ -n "$VERSION_NAME" ] && [ -n "$VERSION_CODE" ] && [ -n "$MIN_SDK" ] && [ -n "$TARGET_SDK" ] \
   || { echo "build.sh: VERSION file incomplete" >&2; exit 1; }
 echo "build: versionName=$VERSION_NAME versionCode=$VERSION_CODE minSdk=$MIN_SDK targetSdk=$TARGET_SDK"
+# v4.75 dual channel: STORE_BUILD=1 builds the store variant (self-update
+# compiled out, offline manifest) as dungeon-crawl-store.apk. Default
+# (unset/0) is the direct channel, byte-for-byte the previous behaviour.
+STORE_BUILD=${STORE_BUILD:-0}
+if [ "$STORE_BUILD" = "1" ]; then CHANNEL=store; OUT_APK=dungeon-crawl-store.apk
+else CHANNEL=direct; OUT_APK=dungeon-crawl.apk; fi
+echo "build: channel=$CHANNEL out=$OUT_APK"
 
 # Preserve the signing keystore OUTSIDE build-manual (wiped below).
 if [ -f build-manual/debug.keystore ] && [ ! -f debug.keystore ]; then
   cp build-manual/debug.keystore debug.keystore
 fi
 rm -rf build-manual && mkdir -p build-manual/classes build-manual/dex
+# Compile from a source copy so the store channel can flip BuildChannel
+# without touching the source tree (committed default stays false).
+mkdir -p build-manual/src
+cp -r app/src/main/java/. build-manual/src/
+MANIFEST=app/src/main/AndroidManifest.xml
+if [ "$STORE_BUILD" = "1" ]; then
+  sed -i 's/const val STORE_BUILD = false/const val STORE_BUILD = true/' \
+    build-manual/src/com/chang/dungeoncrawl/BuildChannel.kt
+  [ "$(grep -c 'const val STORE_BUILD = true' \
+    build-manual/src/com/chang/dungeoncrawl/BuildChannel.kt)" = "1" ] \
+    || { echo "build.sh: STORE_BUILD flip failed" >&2; exit 1; }
+  python3 scripts/make-store-manifest.py \
+    app/src/main/AndroidManifest.xml build-manual/AndroidManifest-store.xml
+  MANIFEST=build-manual/AndroidManifest-store.xml
+fi
+echo "$CHANNEL" > build-manual/channel-stamp.txt
 aapt2 compile --dir app/src/main/res -o build-manual/compiled.zip
 aapt2 link -o build-manual/app-unsigned.apk -I "$ANDROID_JAR" \
-  --manifest app/src/main/AndroidManifest.xml \
+  --manifest "$MANIFEST" \
   --min-sdk-version "$MIN_SDK" --target-sdk-version "$TARGET_SDK" --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
   build-manual/compiled.zip
 
@@ -38,7 +61,7 @@ java -cp "$KOTLINC_CP" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
   -no-stdlib -no-reflect \
   -cp "$ANDROID_JAR:$KOTLIN_STDLIB" \
   -d build-manual/classes \
-  $(find app/src/main/java -name "*.kt")
+  $(find build-manual/src -name "*.kt")
 
 # Dex app classes + kotlin-stdlib (d8 here wants explicit .class files,
 # not directory/jar inputs, so the stdlib jar is expanded first).
@@ -53,10 +76,11 @@ if [ ! -f debug.keystore ]; then
     -dname "CN=Android Debug,O=Android,C=US"
 fi
 apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android \
-  --out dungeon-crawl.apk build-manual/app-aligned.apk
-apksigner verify --verbose dungeon-crawl.apk
-aapt dump badging dungeon-crawl.apk
-# Canonical deliverable copy.
+  --out "$OUT_APK" build-manual/app-aligned.apk
+apksigner verify --verbose "$OUT_APK"
+aapt dump badging "$OUT_APK"
+aapt dump permissions "$OUT_APK"
+# Canonical deliverable copy (direct keeps its historic name/path).
 mkdir -p "$HOME/workspace/your_files/dungeon-crawl"
-cp dungeon-crawl.apk "$HOME/workspace/your_files/dungeon-crawl/dungeon-crawl.apk"
-echo "deliverable: $HOME/workspace/your_files/dungeon-crawl/dungeon-crawl.apk"
+cp "$OUT_APK" "$HOME/workspace/your_files/dungeon-crawl/$OUT_APK"
+echo "deliverable: $HOME/workspace/your_files/dungeon-crawl/$OUT_APK"

@@ -304,8 +304,8 @@ class MainActivity : Activity() {
         buildUi()
         gameView.onFrame = { refreshHud(); handlePendingEvent(); consumeHaptic() }  // v4.47
         showStartScreen()
-        // 启动后静默检查更新（失败不打扰）
-        Updater.check(this, manual = false)
+        // 启动后静默检查更新（失败不打扰）；v4.75 商店版编译期关闭自更新，启动不查
+        if (!BuildChannel.STORE_BUILD) Updater.check(this, manual = false)
     }
 
     override fun onPause() {
@@ -1325,7 +1325,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        Updater.onResume(this)   // v4.26：未知来源授权页返回后自动续在线升级
+        // v4.26：未知来源授权页返回后自动续在线升级；v4.75 商店版无自更新不续装
+        if (!BuildChannel.STORE_BUILD) Updater.onResume(this)
         Sfx.onForeground()
         if (inGame) {
             // v4.67 外部评审余项：切后台只解除后台暂停——暂停菜单/大地图/
@@ -1715,7 +1716,8 @@ class MainActivity : Activity() {
         archiveRow.addView(statsBtn)
         archiveRow.addView(hofBtn)
         startMenu.addView(archiveRow)
-        startMenu.addView(updateBtn)   // v4.18：检查更新沉底弱化（版本信息不抢开局焦点）
+        // v4.18：检查更新沉底弱化（版本信息不抢开局焦点）；v4.75 商店版不挂此按钮
+        if (!BuildChannel.STORE_BUILD) startMenu.addView(updateBtn)
         // v1.7.8：上次崩溃报告入口（小字弱按钮，仅有未读崩溃记录时显示）
         crashBtn = TextView(this).apply {
             text = "⚠ 上次崩溃报告（点开查看）"
@@ -5235,6 +5237,8 @@ class MainActivity : Activity() {
         flashBtnRef[0] = flashBtn
         panel.addView(flashBtn)
         // v4.50 商店就绪穿插：自动检查更新开关（默认开；关后启动不查，手动检查更新恒可查）
+        // v4.75：商店版无自更新，设置页不挂此开关（整段仅 direct 渠道执行）
+        if (!BuildChannel.STORE_BUILD) {
         val updBtnRef = arrayOfNulls<Button>(1)
         fun updLabel() = if (Updater.autoCheckOn(this))
             "自动检查更新（启动时）：开" else "自动检查更新（启动时）：关（手动检查仍可查）"
@@ -5246,6 +5250,7 @@ class MainActivity : Activity() {
         }
         updBtnRef[0] = updBtn
         panel.addView(updBtn)
+        }
         // v4.12：存档码导出/导入（全档案打包，换机/备份；导入全量校验后覆盖并重启）
         panel.addView(dialogJellyButton("📋 导出存档码") { exportSaveCode() })
         panel.addView(dialogJellyButton("📥 导入存档码") { promptImportSaveCode() })
@@ -5335,11 +5340,21 @@ class MainActivity : Activity() {
         val panel = dialogPanel()
         panel.addView(dialogTitle("隐私政策"))
         val body = TextView(this).apply {
-            text = "《地牢探险》隐私政策\n\n" +
+            // v4.75：隐私文案双口径——商店版全离线（无网络/安装权限，更新由商店负责）
+            text = if (BuildChannel.STORE_BUILD)
+                "《地牢探险》隐私政策\n\n" +
+                "1. 本游戏不注册账号、不投放广告、不接入任何数据分析或第三方 SDK，不收集姓名、电话、位置、通讯录等个人信息。\n\n" +
+                "2. 游戏存档、成就、图鉴与设置仅保存在你的设备本地（应用私有存储），卸载应用即删除，也不随云备份/换机迁移；换机请用存档码导出/导入，由你自行保管。\n\n" +
+                "3. 本游戏全程离线运行，不联网、不上传任何数据；版本更新由应用商店负责。\n\n" +
+                "4. 权限说明：仅震动（战斗反馈，可在设置关闭）；战绩海报经系统相册接口保存，不申请存储权限。\n\n" +
+                "5. 本游戏含卡通战斗画面，无真实货币内购、无抽奖付费。\n\n" +
+                "如对隐私有疑问，可通过应用商店的开发者联系方式与开发者联系。"
+            else
+                "《地牢探险》隐私政策\n\n" +
                 "1. 本游戏不注册账号、不投放广告、不接入任何数据分析或第三方 SDK，不收集姓名、电话、位置、通讯录等个人信息。\n\n" +
                 "2. 游戏存档、成就、图鉴与设置仅保存在你的设备本地（应用私有存储），卸载应用即删除，也不随云备份/换机迁移；换机请用存档码导出/导入，由你自行保管。\n\n" +
                 "3. 联网用途仅限检查更新与下载新版安装包（dixia-tanxian.pages.dev），请求不携带个人信息。\n\n" +
-                "4. 权限说明：网络（查更新）、安装应用（游戏内升级，商店版由商店更新时不使用）、保存图片（战绩海报存入相册，可拒绝）。\n\n" +
+                "4. 权限说明：网络（查更新）、安装应用（游戏内升级）、震动（战斗反馈）；战绩海报经系统相册接口保存，不申请存储权限。\n\n" +
                 "5. 本游戏含卡通战斗画面，无真实货币内购、无抽奖付费。\n\n" +
                 "如对隐私有疑问，可通过游戏下载站与开发者联系。"
             textSize = UiKit.textSmall
