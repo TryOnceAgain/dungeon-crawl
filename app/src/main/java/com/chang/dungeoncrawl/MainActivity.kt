@@ -3160,6 +3160,11 @@ class MainActivity : Activity() {
             pauseMenuShowing = false
             openArmorPanel()
         }
+        item(if (game.treeAvailableCount() > 0) "技能树（可解锁 ${game.treeAvailableCount()}）" else "技能树") {
+            // v4.83：角色技能树面板（3 层二选一，等级+金币解锁，本局不可逆），关闭后回暂停菜单
+            pauseMenuShowing = false
+            openSkillTreePanel()
+        }
         item(if (game.attrPoints > 0) "属性（可分配 ${game.attrPoints}）" else "属性") {
             // v3.9：四维属性分配面板（升级 +3 点/级，随时分配），关闭后回暂停菜单
             pauseMenuShowing = false
@@ -3423,6 +3428,92 @@ class MainActivity : Activity() {
                     setTextColor(UiKit.textSub)
                     setPadding(0, dp(8), 0, 0)
                 })
+            }
+        }
+        refresh()
+        panel.addView(dialogJellyButton("返回", primary = true) { dialogRef[0]?.dismiss() })
+        val dialog = panelDialog(panel)
+        dialogRef[0] = dialog
+        dialog.setOnDismissListener { openPauseMenu() }
+        dialog.show()
+    }
+
+
+    /**
+     * v4.83：角色技能树面板——本角色 3 层、每层二选一。已选/可选/锁定三态：
+     * 已选金边卡标注「已选」且同层另一支置灰「本层已定」；等级达标可点解锁
+     * （金币不足按钮文案明示差额、点击只提示不扣费）；等级未达锁定卡明示门槛。
+     * 解锁经 Game.unlockTreeNode 即时生效，本局不可逆（顶部明示）；操作后原地
+     * refresh，关闭后回暂停菜单（同属性面板模式）。按钮走 dialogJellyButton
+     * （minHeight 50dp ≥48dp 热区）。
+     */
+    private fun openSkillTreePanel() {
+        if (!canShowDialog()) { pauseMenuShowing = false; return }
+        val panel = dialogPanel()
+        panel.addView(dialogTitle("🌳 技能树 · ${Game.CHAR_NAMES[game.character]}"))
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        panel.addView(UiKit.listScroll(this, content))
+        val dialogRef = arrayOfNulls<Dialog>(1)
+        fun refresh() {
+            content.removeAllViews()
+            content.addView(TextView(this).apply {
+                text = "Lv.${game.level} · 金币 ${game.gold} · 每层二选一，解锁后本局不可更改"
+                textSize = UiKit.textBody
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(UiKit.gold)
+                setPadding(0, 0, 0, dp(6))
+            })
+            for (tier in 0 until Game.TREE_TIERS) {
+                val pick = game.treePicks[tier]
+                val lvNeed = Game.TREE_LEVELS[tier]
+                val cost = Game.TREE_COSTS[tier]
+                content.addView(UiKit.sectionHeader(this,
+                    "第 ${tier + 1} 层 · Lv.$lvNeed 解锁 · $cost 金币" +
+                        when {
+                            pick != 0 -> " · 已选「${Game.TREE_NAMES[game.character][tier][pick - 1]}」"
+                            game.level < lvNeed -> " · 🔒 还差 ${lvNeed - game.level} 级"
+                            game.gold < cost -> " · 金币还差 ${cost - game.gold}"
+                            else -> " · 可解锁"
+                        }))
+                for (branch in 1..2) {
+                    val name = Game.TREE_NAMES[game.character][tier][branch - 1]
+                    val desc = Game.treeDesc(game.character, tier, branch - 1)
+                    when {
+                        pick == branch -> content.addView(UiKit.listCard(this,
+                            accent = UiKit.gold, selected = true).apply {
+                            addView(TextView(this@MainActivity).apply {
+                                text = "✓ $name（已选）\n$desc"
+                                textSize = UiKit.textBody
+                                typeface = Typeface.DEFAULT_BOLD
+                                setTextColor(UiKit.gold)
+                            })
+                        })
+                        pick != 0 -> content.addView(UiKit.listCard(this, disabled = true).apply {
+                            addView(TextView(this@MainActivity).apply {
+                                text = "$name（本层已定，未选）\n$desc"
+                                textSize = UiKit.textBody
+                                setTextColor(UiKit.textWeak)
+                            })
+                        })
+                        game.level < lvNeed -> content.addView(UiKit.listCard(this, disabled = true).apply {
+                            addView(TextView(this@MainActivity).apply {
+                                text = "🔒 $name（Lv.$lvNeed 解锁）\n$desc"
+                                textSize = UiKit.textBody
+                                setTextColor(UiKit.textWeak)
+                            })
+                        })
+                        else -> content.addView(dialogJellyButton(
+                            "解锁「$name」· $cost 金币\n$desc") {
+                            when (game.unlockTreeNode(tier, branch)) {
+                                0 -> refresh()
+                                3 -> Toast.makeText(this@MainActivity,
+                                    "金币不足：需要 $cost，现有 ${game.gold}",
+                                    Toast.LENGTH_SHORT).show()
+                                else -> refresh()
+                            }
+                        })
+                    }
+                }
             }
         }
         refresh()

@@ -2185,6 +2185,76 @@ class Game(seed: Long = System.nanoTime()) {
             WP_PISTOL, WP_LASER, WP_HOMING -> "攻速 +4%"
             else -> "伤害 +4%"
         }
+        // ---- v4.83：角色技能树（每角色 3 层、每层二选一，承接 v4.80 专属武器/技能限定）----
+        // 与天赋 draft（升级随机三选一）、四维属性（升级点数）、专属天赋（draft 过滤）互补不替代：
+        // 技能树是确定性分支选择——等级门槛（Lv3/6/9）+ 金币（40/90/160，全选 290）解锁，
+        // 本局不可逆、不可重置（面板明示），新局清零。效果全走既有漏斗现算（treeMul/treeCritAdd），
+        // 不掷随机、不耗生成流/战斗流。单项 ≤15%（暴击为百分点）；同向两层连乘上限披露：
+        // 武器伤害 ×1.1448、承伤 ×0.8648、技能冷却 ×0.828、暴击 +14pt；技能伤害支本身
+        // 连乘 ×1.288（唤魂/炼金/机械），且技能伤害以 weaponHitDamage 为基准、武器伤害支
+        // 会流入——含该流入的技能实际封顶：盟友/炼金瓶/炮台 ×1.391（1.288×1.08）、
+        // 法师陨星 ×1.317（1.15×1.1448）、刺客影袭 ×1.242（1.15×1.08）。均为整局投入
+        // 290 金币的封顶收益（审查 P1 修正披露口径）。
+        const val TREE_TIERS = 3
+        val TREE_LEVELS = intArrayOf(3, 6, 9)
+        val TREE_COSTS = intArrayOf(40, 90, 160)
+        const val TK_DMG = 0       // 武器伤害乘区（weaponHitDamage）
+        const val TK_RATE = 1      // 攻速乘区（effRateMul）
+        const val TK_CRIT = 2      // 暴击加项（百分点，effCritChance）
+        const val TK_SPEED = 3     // 移速乘区（playerSpeed）
+        const val TK_TAKEN = 4     // 承伤乘区（damagePlayer，负值）
+        const val TK_SKCD = 5      // 技能冷却乘区（startSkillCd，负值）
+        const val TK_SKDMG = 6     // 技能伤害乘区（影袭/陨星/盟友/炼金瓶/炮台）
+        const val TK_SKDUR = 7     // 技能持续乘区（圣盾/疾风/盟友存续/炮台存续）
+        const val TK_POTION = 8    // 药水回复乘区（potionHeal）
+        // [角色][层][分支] 效果种类/数值（数值 = 增量，暴击为百分点）
+        val TREE_KIND = arrayOf(
+            arrayOf(intArrayOf(TK_TAKEN, TK_DMG), intArrayOf(TK_SKDUR, TK_SKCD), intArrayOf(TK_TAKEN, TK_DMG)),      // 骑士
+            arrayOf(intArrayOf(TK_CRIT, TK_SPEED), intArrayOf(TK_SKDUR, TK_RATE), intArrayOf(TK_CRIT, TK_DMG)),       // 游侠
+            arrayOf(intArrayOf(TK_SKCD, TK_DMG), intArrayOf(TK_SKDMG, TK_RATE), intArrayOf(TK_SKCD, TK_DMG)),        // 法师
+            arrayOf(intArrayOf(TK_SPEED, TK_CRIT), intArrayOf(TK_SKDMG, TK_SKCD), intArrayOf(TK_DMG, TK_CRIT)),      // 刺客
+            arrayOf(intArrayOf(TK_SKDMG, TK_TAKEN), intArrayOf(TK_SKDUR, TK_SKCD), intArrayOf(TK_SKDMG, TK_DMG)),    // 唤魂者
+            arrayOf(intArrayOf(TK_SKDMG, TK_SPEED), intArrayOf(TK_POTION, TK_SKCD), intArrayOf(TK_SKDMG, TK_DMG)),   // 炼金术士
+            arrayOf(intArrayOf(TK_SKDUR, TK_RATE), intArrayOf(TK_SKDMG, TK_SKCD), intArrayOf(TK_SKDMG, TK_DMG)))     // 机械师
+        val TREE_VAL = arrayOf(
+            arrayOf(floatArrayOf(-0.06f, 0.06f), floatArrayOf(0.15f, -0.10f), floatArrayOf(-0.08f, 0.08f)),
+            arrayOf(floatArrayOf(6f, 0.06f), floatArrayOf(0.15f, 0.08f), floatArrayOf(8f, 0.08f)),
+            arrayOf(floatArrayOf(-0.08f, 0.06f), floatArrayOf(0.15f, 0.08f), floatArrayOf(-0.10f, 0.08f)),
+            arrayOf(floatArrayOf(0.06f, 6f), floatArrayOf(0.15f, -0.10f), floatArrayOf(0.08f, 8f)),
+            arrayOf(floatArrayOf(0.12f, -0.06f), floatArrayOf(0.15f, -0.10f), floatArrayOf(0.15f, 0.08f)),
+            arrayOf(floatArrayOf(0.12f, 0.06f), floatArrayOf(0.12f, -0.10f), floatArrayOf(0.15f, 0.08f)),
+            arrayOf(floatArrayOf(0.15f, 0.08f), floatArrayOf(0.12f, -0.10f), floatArrayOf(0.15f, 0.08f)))
+        val TREE_NAMES = arrayOf(
+            arrayOf(arrayOf("磐石甲胄", "破阵重剑"), arrayOf("圣辉绵延", "号令迅捷"), arrayOf("不朽壁垒", "裁决之锋")),
+            arrayOf(arrayOf("鹰眼锁定", "林间疾行"), arrayOf("疾风不息", "连珠快射"), arrayOf("致命瞄准", "猎手重矢")),
+            arrayOf(arrayOf("奥术回路·树", "秘法增幅"), arrayOf("星陨加冕", "咏唱加速"), arrayOf("时空编织", "大法师之怒")),
+            arrayOf(arrayOf("影步无踪", "弱点洞悉"), arrayOf("影杀绝技", "影遁迅捷"), arrayOf("暗影锋刃", "必杀之心")),
+            arrayOf(arrayOf("魂火炽盛", "冥府庇护"), arrayOf("亡者久驻", "唤魂迅捷"), arrayOf("骸骨君王", "生者之刃")),
+            arrayOf(arrayOf("浓缩药剂", "采药疾行"), arrayOf("生命原液", "投瓶迅捷"), arrayOf("贤者之石", "爆裂专精")),
+            arrayOf(arrayOf("长效电池", "扳机改造"), arrayOf("高爆弹药", "快速部署"), arrayOf("战争机器", "枪匠之手")))
+        /** 节点效果文案（由种类+数值生成，与结算逐值同源，防文案漂移）。 */
+        fun treeDesc(char: Int, tier: Int, branch: Int): String {
+            val kind = TREE_KIND[char][tier][branch]; val v = TREE_VAL[char][tier][branch]
+            val pct = kotlin.math.round(kotlin.math.abs(v) * 100).toInt()
+            return when (kind) {
+                TK_DMG -> "武器伤害 +$pct%"
+                TK_RATE -> "攻速 +$pct%"
+                TK_CRIT -> "暴击 +${v.toInt()} 个百分点"
+                TK_SPEED -> "移速 +$pct%"
+                TK_TAKEN -> "承伤 −$pct%"
+                TK_SKCD -> "${SKILL_NAMES[char]}冷却 −$pct%"
+                TK_SKDMG -> when (char) {
+                    CHAR_ASSASSIN -> "影袭伤害 +$pct%"; CHAR_MAGE -> "陨星伤害 +$pct%"
+                    CHAR_SUMMONER -> "骷髅盟友伤害 +$pct%"; CHAR_ALCHEMIST -> "炼金瓶伤害 +$pct%"
+                    else -> "炮台伤害 +$pct%"
+                }
+                TK_SKDUR -> when (char) {
+                    CHAR_KNIGHT -> "圣盾持续 +$pct%"; CHAR_RANGER -> "疾风爆发持续 +$pct%"
+                    CHAR_SUMMONER -> "骷髅盟友存续 +$pct%"; else -> "炮台存续 +$pct%"
+                }
+                else -> "药水回复 +$pct%"
+            }
+        }
         // v4.13：武器熟练度——每把武器独立累计击杀（prefs wp_mastery_<type>），
         // 5 级门槛、每级该武器伤害 +2%（满级 +10%），乘区落 weaponHitDamage 漏斗。
         val MASTERY_THRESHOLDS = intArrayOf(100, 300, 700, 1500, 3000)
@@ -3323,6 +3393,53 @@ class Game(seed: Long = System.nanoTime()) {
     fun subCritAdd(): Int = if (subTypeOrNull() in intArrayOf(WP_SCATTER, WP_THUNDER)) 4 else 0
     fun subSpeedMul(): Float = if (subTypeOrNull() in intArrayOf(WP_BOOMERANG, WP_MOONBLADE)) 1.04f else 1f
     fun subTakenMul(): Float = if (subTypeOrNull() in intArrayOf(WP_GREATSWORD, WP_ICE)) 0.96f else 1f
+    // v4.83：角色技能树选择（整局量，入存档尾段 parts[53]；每层 0=未选/1=左支/2=右支）
+    val treePicks = IntArray(TREE_TIERS)
+    /** 已选节点对某效果种类的连乘乘区（无已选恒 1.0，旧行为逐值不变）。 */
+    fun treeMul(kind: Int): Float {
+        var r = 1f
+        for (tier in 0 until TREE_TIERS) {
+            val pick = treePicks[tier]
+            if (pick in 1..2 && TREE_KIND[character][tier][pick - 1] == kind)
+                r *= 1f + TREE_VAL[character][tier][pick - 1]
+        }
+        return r
+    }
+    /** 已选节点的暴击加项（百分点，无已选恒 0）。 */
+    fun treeCritAdd(): Float {
+        var r = 0f
+        for (tier in 0 until TREE_TIERS) {
+            val pick = treePicks[tier]
+            if (pick in 1..2 && TREE_KIND[character][tier][pick - 1] == TK_CRIT)
+                r += TREE_VAL[character][tier][pick - 1]
+        }
+        return r
+    }
+    /** 当前可解锁层数（未选 + 等级达标 + 金币足够），暂停菜单角标用。 */
+    fun treeAvailableCount(): Int {
+        var rest = gold; var n = 0
+        for (tier in 0 until TREE_TIERS) {
+            if (treePicks[tier] == 0 && level >= TREE_LEVELS[tier] && rest >= TREE_COSTS[tier]) {
+                n++; rest -= TREE_COSTS[tier]
+            }
+        }
+        return n
+    }
+    /**
+     * 解锁技能树节点（branch 1=左/2=右）：0=成功 1=本层已选 2=等级不足 3=金币不足 4=参数非法。
+     * 成功扣金币并落定选择，本局不可逆；不掷随机。落盘走现行存档时机（同属性面板口径）。
+     */
+    fun unlockTreeNode(tier: Int, branch: Int): Int {
+        if (tier !in 0 until TREE_TIERS || branch !in 1..2) return 4
+        if (treePicks[tier] != 0) return 1
+        if (level < TREE_LEVELS[tier]) return 2
+        if (gold < TREE_COSTS[tier]) return 3
+        gold -= TREE_COSTS[tier]
+        treePicks[tier] = branch
+        say("技能树·${TREE_NAMES[character][tier][branch - 1]} 已解锁：${treeDesc(character, tier, branch - 1)}（本局不可更改）")
+        sfx("levelup")
+        return 0
+    }
     // v2.7：armorDef 语义改为「保底防御」——旧单件护甲机制的迁移落点：老存档读入时原
     // armorDef 原值转入此处（armorName 保留为那件旧甲的名字），新四槽总防御 = 保底 + 四槽
     // 之和，老玩家的防御数值一分不丢（减伤公式本身另加了百分比封顶，见 effArmorDef）。
@@ -3633,7 +3750,7 @@ class Game(seed: Long = System.nanoTime()) {
     fun turretActive(): Boolean = turretT > 0f && turretFx > -50f
     /** v4.15：炮台单发伤害——当前武器基准 ×40%（过载模块 +30%/层），现算口径同宠物。 */
     fun turretDamage(): Int = max(1, (weaponHitDamage(weapon) * TURRET_DMG_FRAC *
-        (1f + MECH_OVERLOAD_MUL * talentCount(T_MECH_OVERLOAD))).roundToInt())
+        (1f + MECH_OVERLOAD_MUL * talentCount(T_MECH_OVERLOAD)) * treeMul(TK_SKDMG)).roundToInt())   // v4.83 高爆弹药/战争机器
     // ---- v4.6：宠物团子（瞬时实体，不入存档、不进 monsters 列表，与 ally 同口径）----
     // 携带开关与升级等级是局外量：MainActivity 开局/读档时随 metaLv 一并快照写入
     // （meta_run_snapshot 尾部五字段，v4.11 追加进化解锁/形态两字段），局内改不了；
@@ -3747,7 +3864,7 @@ class Game(seed: Long = System.nanoTime()) {
     // 只有法师能持有该天赋，其余角色 talentCount 恒 0、数值不变）
     private fun startSkillCd() {
         skillCdT = skillCdMax * bondSkillCdMul() * contractSkillCdMul() * factorSkillCdMul() *   // v4.67 迟滞
-            (1f - MAGE_CIRCUIT_CD * talentCount(T_MAGE_CIRCUIT))
+            (1f - MAGE_CIRCUIT_CD * talentCount(T_MAGE_CIRCUIT)) * treeMul(TK_SKCD)   // v4.83 技能树
     }
 
     private fun applyCharacter() {
@@ -3944,7 +4061,7 @@ class Game(seed: Long = System.nanoTime()) {
      *  v3.26：苦行契约再乘回复乘区 ×0.75（独立乘区；无契约恒 1.0 逐值不变）。 */
     private fun potionHeal(frac: Float): Int =
         // v4.53：难度回复乘区（非简单 ×0.875，普通药水 40%→35%；简单逐值不变）
-        max(1, (maxHp * frac * DifficultyLogic.potionHealMul(difficulty) * (1f + 0.2f * talentCount(T_POTION)) * setPotionMul() * alchEffectMul() * contractHealMul() * factorHealMul()).roundToInt())   // v4.67 贫瘠
+        max(1, (maxHp * frac * DifficultyLogic.potionHealMul(difficulty) * (1f + 0.2f * talentCount(T_POTION)) * setPotionMul() * alchEffectMul() * contractHealMul() * factorHealMul() * treeMul(TK_POTION)).roundToInt())   // v4.83 技能树·生命原液   // v4.67 贫瘠
 
     /** 普通药水库存上限现算（v3.23 收口：此前 9 瓶硬编码散落 8 处；炼金术士 +ALCH_CAP_BONUS）。
      *  v3.26：紧箍契约 −CONTRACT_CAP_CUT（下限 1；无契约逐值不变）。 */
@@ -4112,6 +4229,7 @@ class Game(seed: Long = System.nanoTime()) {
             (if (impBlessing == BLESS_SPEED) 1.08f else 1f) *   // v1.8：咪噜祝福·疾风
             metaSpeedMul(metaLv[META_SPEED]) * factorSpeedMul() *   // v2.1 疾步；v4.67 重靴 x0.92
             subSpeedMul() *   // v4.80：副武器被动（移速向）
+            treeMul(TK_SPEED) *   // v4.83：技能树（移速向）
             terrainPlayerSpeedMul()   // v4.68：碎石/冰面站位现算
 
     private fun effRateMul(): Float = weapon.rateMul * (1f + 0.15f * talentCount(T_RATE)) *
@@ -4119,6 +4237,7 @@ class Game(seed: Long = System.nanoTime()) {
         effAffixRateMul(weapon) *   // v3.14：词条·疾风/沉重（武器属攻速乘区；无词条恒 1.0）
         attrRateMul() *   // v3.9：灵巧（每点攻速 +1.5%，独立乘区）
         subRateMul() *   // v4.80：副武器被动（攻速向）
+        treeMul(TK_RATE) *   // v4.83：技能树（攻速向）
         evoRateMul()   // v3.11：武器进化（间隔 ×0.92 ⇔ 速率 ÷0.92，独立乘区）
     // v2.1：慧眼是 +1.5pt/级的小数加项，故返回值改 Float（与鹰眼镜片的整数 +8pt 直接相加）；
     // 全 0 级时数值与旧 Int 版逐值相同（掷点改 nextFloat()*100，与 nextInt(100) 分布等价）。
@@ -4131,6 +4250,7 @@ class Game(seed: Long = System.nanoTime()) {
             setCritAdd() +   // v2.8：熔火 4 件暴击 +6pt（加项）
             metaCritAdd(metaLv[META_CRIT]) +   // v2.1：慧眼
             subCritAdd() +   // v4.80：副武器被动（暴击向）
+            treeCritAdd() +   // v4.83：技能树（暴击向）
             contractCritAdd()   // v4.55：脆甲契约 +8 个百分点（无契约恒 0）
 
     // ---- 实时战斗状态 ----
@@ -4650,6 +4770,7 @@ class Game(seed: Long = System.nanoTime()) {
         // v4.80：开局主武器 = 本角色专属池第一把（power 按 CHAR_STARTER_POWER 配平）
         weapon = Weapon(CHAR_WEAPONS[character][0], 0, CHAR_STARTER_POWER[character])
         sigHitCount = 0
+        treePicks.fill(0)   // v4.83：技能树整局重置
         subWeapon = null; swapCdT = 0f; swapStrikeT = 0f; swapStrikeCdT = 0f; parryCountRun = 0   // v4.3/v4.66：副武器整局重置
         swingT = 0f; swingRangeF = 0f; swingArcF = 0f; parryThisSwing = 0; parryEnergyThisSwing = 0f; parryEnergyResetT = 0f   // v4.67：挥砍几何/挡弹回能封顶残值新局清零（diff审查遗留）
         weaponGainHook?.invoke(weapon.type)   // v3.1：开局初始武器也算「曾装备」
@@ -6825,6 +6946,7 @@ class Game(seed: Long = System.nanoTime()) {
             (if (eliteBlessActive()) ELITE_BLESS_MUL else 1f) *   // v3.18：精英房祈福（现算判定：身处祈福房且未清空，独立乘区）
             contractDmgMul() * factorDmgMul() * terrainDmgMul() *   // v3.26 狂徒契约；v4.67 钝锋 x0.92；v4.68 幽光苔 x1.10
             subDmgMul() *   // v4.80：副武器被动（伤害向）
+            treeMul(TK_DMG) *   // v4.83：技能树（伤害向）
             (if (impBlessing == BLESS_POWER) 1.10f else 1f)).roundToInt()   // v1.8：咪噜祝福·蛮力
 
     // ================= 碰撞 =================
@@ -7344,7 +7466,7 @@ class Game(seed: Long = System.nanoTime()) {
         when (character) {
             CHAR_KNIGHT -> {
                 // v4.8：骑士专属·盾墙圣辉——圣盾持续 +0.6 秒/层（播报/Fx 时长同值）
-                shieldT = 2f + KNIGHT_SHIELD_ADD * talentCount(T_KNIGHT_SHIELD)
+                shieldT = (2f + KNIGHT_SHIELD_ADD * talentCount(T_KNIGHT_SHIELD)) * treeMul(TK_SKDUR)   // v4.83 圣辉绵延
                 startSkillCd()  // v3.13：技能 CD 收口（疾风羁绊乘区在此现算）
                 calmT = 0f
                 spawnParticle(fx, fy, 0xFF9FD8FF.toInt(), 16, 2.6f)
@@ -7355,7 +7477,7 @@ class Game(seed: Long = System.nanoTime()) {
             }
             CHAR_RANGER -> {
                 // v4.8：游侠专属·疾风延绵——疾风爆发持续 +1 秒/层
-                burstT = 3f + RANGER_BURST_ADD * talentCount(T_RANGER_BURST)
+                burstT = (3f + RANGER_BURST_ADD * talentCount(T_RANGER_BURST)) * treeMul(TK_SKDUR)   // v4.83 疾风不息
                 rollCdT = 0f   // 爆发同时刷新翻滚
                 startSkillCd()  // v3.13：技能 CD 收口（疾风羁绊乘区在此现算）
                 calmT = 0f
@@ -7412,7 +7534,7 @@ class Game(seed: Long = System.nanoTime()) {
                 if (victim != null) {
                     // v4.8：刺客专属·影杀——影袭伤害 +35%/层
                     val dmg = (weaponHitDamage(weapon) * SHADOWSTRIKE_MUL *
-                        (1f + ASSA_SHADOW_MUL * talentCount(T_ASSA_SHADOW))).toInt() + level
+                        (1f + ASSA_SHADOW_MUL * talentCount(T_ASSA_SHADOW)) * treeMul(TK_SKDMG)).toInt() + level   // v4.83 影杀绝技
                     floaters.add(FloatText(victim.fx, victim.fy - victim.radius - 0.6f, 0.9f,
                         "影袭！", 0xFFB18CFF.toInt(), true))
                     damageMonster(victim, dmg, ang, 4f, weapon.crit, src = SRC_SKILL)   // v4.7：影袭归技能
@@ -7447,9 +7569,9 @@ class Game(seed: Long = System.nanoTime()) {
                 // v4.8：唤魂者专属·魂火旺盛——盟友伤害 +20%/层，同在召唤瞬间快照、与魂契连乘
                 val soulMul = (if (hasTalent(T_SOULPACT)) SOULPACT_DMG_MUL else 1f) *
                     (1f + SUMM_SOUL_MUL * talentCount(T_SUMM_SOUL))
-                allyT = SUMMON_DURATION * (if (hasTalent(T_SOULPACT)) SOULPACT_DURATION_MUL else 1f)
+                allyT = SUMMON_DURATION * (if (hasTalent(T_SOULPACT)) SOULPACT_DURATION_MUL else 1f) * treeMul(TK_SKDUR)   // v4.83 亡者久驻
                 allyMaxT = allyT
-                allyDmg = max(1, (weaponHitDamage(weapon) * SUMMON_DMG_FRAC * soulMul).roundToInt())
+                allyDmg = max(1, (weaponHitDamage(weapon) * SUMMON_DMG_FRAC * soulMul * treeMul(TK_SKDMG)).roundToInt())   // v4.83 魂火炽盛/骸骨君王
                 allyAtkCd = 0.3f   // 出场稍顿即能出手（不是 0：避免召唤同帧连打两下观感）
                 allyFollowing = false
                 startSkillCd()  // v3.13：技能 CD 收口（疾风羁绊乘区在此现算）
@@ -7477,7 +7599,7 @@ class Game(seed: Long = System.nanoTime()) {
                     ci += 2
                 }
                 turretFx = tx; turretFy = ty; turretAngle = faceAngle
-                turretT = TURRET_DURATION + MECH_TURRET_ADD * talentCount(T_MECH_TURRET)
+                turretT = (TURRET_DURATION + MECH_TURRET_ADD * talentCount(T_MECH_TURRET)) * treeMul(TK_SKDUR)   // v4.83 长效电池
                 turretMaxT = turretT
                 turretCd = 0.25f   // 出场稍顿即能开火（同盟友口径）
                 startSkillCd()
@@ -7564,7 +7686,7 @@ class Game(seed: Long = System.nanoTime()) {
                 done.add(mt)
                 // v4.8：法师专属·星陨强化——陨星伤害 +30%/层（落点瞬间现算）
                 val dmg = (weaponHitDamage(weapon) * 2.5f *
-                    (1f + MAGE_METEOR_MUL * talentCount(T_MAGE_METEOR))).toInt() + level * 2
+                    (1f + MAGE_METEOR_MUL * talentCount(T_MAGE_METEOR)) * treeMul(TK_SKDMG)).toInt() + level * 2   // v4.83 星陨加冕
                 shake = max(shake, 0.4f)
                 spawnParticle(mt.fx, mt.fy, 0xFFFF8A3B.toInt(), 22, 4f)
                 spawnParticle(mt.fx, mt.fy, 0xFFF5C542.toInt(), 12, 3f)
@@ -7623,7 +7745,7 @@ class Game(seed: Long = System.nanoTime()) {
         val base = weaponHitDamage(weapon)
         val mul = when (f.kind) { FLASK_FIRE -> FLASK_FIRE_MUL; FLASK_FROST -> FLASK_FROST_MUL; else -> FLASK_VENOM_MUL }
         // v4.8：炼金术士专属·瓶中乾坤——炼金瓶直伤 +30%/层（元素字段基准同式跟随 dmg）
-        val dmg = max(1, (base * mul * (1f + ALCH_FLASK_MUL * talentCount(T_ALCH_FLASK))).toInt())
+        val dmg = max(1, (base * mul * (1f + ALCH_FLASK_MUL * talentCount(T_ALCH_FLASK)) * treeMul(TK_SKDMG)).toInt())   // v4.83 浓缩药剂/贤者之石
         shake = max(shake, 0.25f)
         spawnParticle(f.fx, f.fy, FLASK_COLORS[f.kind], 18, 3.2f)
         spawnFx(FxSpecs.FX_METEOR, f.fx, f.fy)
@@ -9312,6 +9434,8 @@ class Game(seed: Long = System.nanoTime()) {
         if (contractId == CT_BRITTLE) dmg = max(1, (dmg * CONTRACT_TAKEN_MUL).roundToInt())
         if (hasFactor(FC_CRACKED)) dmg = max(1, (dmg * 1.10f).roundToInt())   // v4.67 裂甲承伤（护甲后、护盾前）
         if (subTakenMul() < 1f) dmg = max(1, (dmg * subTakenMul()).roundToInt())   // v4.80：副武器被动（承伤向）
+        val treeTaken = treeMul(TK_TAKEN)
+        if (treeTaken < 1f) dmg = max(1, (dmg * treeTaken).roundToInt())   // v4.83：技能树（承伤向）
         // v3.15：护盾药剂吸收——位置在全部减伤结算（定值抵扣 + 套装/坚韧/羁绊乘区）之后、
         // 扣血之前：护盾吃的是「实际将受伤害」，吸满后剩余才扣血；全额吸收时 dmg=0，
         // 下方吸血词缀按 dmg=0 结算（玩家没掉血、攻击者不回血），口径自洽。
@@ -13592,6 +13716,9 @@ return "$name 已离队。"
         // v4.80：尾部专属机制段（parts[52]：命中计数）——52 段旧档缺省 0 零迁移；
         // 主副武器本体仍在玩家段/parts[37]，副槽旧档缺省空槽口径不变。
         sb.append(';').append(sigHitCount.toString())
+        // v4.83：尾部技能树段（parts[53]：三层选择 0=未选/1=左/2=右）——53 段旧档
+        // 缺省全未选零迁移；旧版读新档忽略本段、回写时选择丢失（降级披露，同 parts[52] 口径）。
+        sb.append(';').append(treePicks.joinToString(","))
         return sb.toString()
     }
 
@@ -13881,6 +14008,17 @@ return "$name 已离队。"
             if (parts[0] == "v14" && parts.size > 52 && parts[52].isNotEmpty()) {
                 nSigHit = parts[52].toInt()
                 if (nSigHit !in 0..5) bad()
+            }
+            // v4.83：技能树段（parts[53]）——旧档缺省全未选；字段数非 3 或任一值
+            // 不在 0..2 判损坏（篡改拒绝，同 parts[51] 字段数口径）。
+            val nTreePicks = IntArray(TREE_TIERS)
+            if (parts[0] == "v14" && parts.size > 53 && parts[53].isNotEmpty()) {
+                val tf2 = parts[53].split(",")
+                if (tf2.size != TREE_TIERS) bad()
+                for (i in 0 until TREE_TIERS) {
+                    nTreePicks[i] = tf2[i].toInt()
+                    if (nTreePicks[i] !in 0..2) bad()
+                }
             }
             // v2.4：试炼段（v11 尾部 parts[20]：trialActive,trialNext,trialStairsX,trialStairsY）
             // 须在解析怪物之前定下 trialActive——makeMonster 的试炼乘区靠它复现 maxHp/atk；
@@ -14764,6 +14902,7 @@ return "$name 已离队。"
             sealedTalents.clear(); sealedTalents.addAll(nSealed)
             subWeapon = nSubWeapon
             sigHitCount = nSigHit   // v4.80（52 段旧档缺省 0）
+            nTreePicks.copyInto(treePicks)   // v4.83（53 段旧档缺省全未选）
             // v4.80 旧档转换：主/副/背包中不合规武器自动转换为本角色专属武器
             // （类型按奇偶映射、其余字段全保留，不丢档不贬值；新档恒合规零触发）
             weapon.type = convertWeaponTypeFor(character, weapon.type)
