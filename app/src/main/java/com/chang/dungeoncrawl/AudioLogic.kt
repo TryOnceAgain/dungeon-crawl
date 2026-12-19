@@ -54,9 +54,21 @@ object AudioLogic {
     fun coinRate(step: Int): Float =
         2.0.pow(step.coerceIn(0, COIN_LADDER_MAX) / 12.0).toFloat()
 
-    // ---- G BGM 逐轨配平：五轨实测 RMS 归一到 -17.5dB（运行时增益 trim）----
-    // 实测（ffmpeg）：石砌-17.6 熔火-18.3 寒冰-17.5 虚空-16.9 深渊-18.9
-    val BGM_MEASURED_RMS_DB = doubleArrayOf(-17.6, -18.3, -17.5, -16.9, -18.9)
+    // ---- G BGM 逐轨配平：八轨实测 RMS 归一到 -17.5dB（运行时增益 trim）----
+    // 实测（ffmpeg volumedetect）：石砌-17.6 熔火-18.3 寒冰-17.5 虚空-16.9 深渊-18.9
+    // v4.76 场景三轨：菜单-18.5 精英-19.8 Boss-20.4（Boss trim 夹 +2.5dB 后约 -17.9）
+    val BGM_MEASURED_RMS_DB = doubleArrayOf(-17.6, -18.3, -17.5, -16.9, -18.9, -18.5, -19.8, -20.4)
+    // v4.76 场景轨号（下标与 Sfx.BGM_BY_THEME 一致）：0-4 五主题 / 5 菜单营地 / 6 精英房 / 7 Boss 战
+    const val BGM_MENU = 5
+    const val BGM_ELITE = 6
+    const val BGM_BOSS = 7
+    /** v4.76 场景选轨纯函数：同房存活 Boss > 同房存活精英 > 当前层主题轨。
+     *  同轨重复返回同号，Sfx.setMusicTheme 内部无操作不重起；ducking/交叉淡化不变。 */
+    fun bgmTrackFor(theme: Int, bossHere: Boolean, eliteHere: Boolean): Int = when {
+        bossHere -> BGM_BOSS
+        eliteHere -> BGM_ELITE
+        else -> theme.coerceIn(0, 4)
+    }
     const val BGM_TARGET_RMS_DB = -17.5
     /** 主题号 → 线性增益 trim（夹 ±2.5dB 防峰值越界，BGM 峰值 -5.6dB 有余量）。 */
     fun bgmTrim(theme: Int): Float {

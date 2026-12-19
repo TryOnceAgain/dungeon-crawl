@@ -206,7 +206,7 @@ save("bgm_dungeon", bgm, peak=0.5)
 # 无缝手法：垫层每小节 sin^1.5 包络首尾归零；回声用 np.roll 绕回开头（尾巴不切断）。
 def theme_bgm(name, chords, arp_step=0.5, arp_wave="tri", arp_vol=0.16, arp_decay=0.16,
               bass_vol=0.30, pad_vol=0.045, echo_delay=0.375, echo_amt=0.25,
-              arp_pat=(0, 1, 2, 1, 0, 2, 1, 2), detune=0.0, pulse=False):
+              arp_pat=(0, 1, 2, 1, 0, 2, 1, 2), detune=0.0, pulse=False, perc=0):
     bar = 4.0
     total = bar * len(chords)
     out = np.zeros(int(SR * total))
@@ -232,6 +232,22 @@ def theme_bgm(name, chords, arp_step=0.5, arp_wave="tri", arp_vol=0.16, arp_deca
             seg = tone(f, arp_step + 0.3, arp_wave, arp_vol, decay=arp_decay)
             so = o + int(SR * arp_step * si)
             out[so:so + len(seg)] += seg[:len(out) - so]
+    if perc:
+        # v4.76 打击乐层: perc=1 精英(每拍底鼓+反拍踩镲) / perc=2 Boss(双倍密度+军鼓噪声)
+        beat = 0.5 if perc == 1 else 0.25
+        t = 0.0
+        while t < total:
+            o = int(SR * t)
+            kick = tone(120, 0.16, "sine", 0.55, slide_to=45, decay=0.05)
+            out[o:o + len(kick)] += kick[:len(out) - o]
+            if perc == 2 and round(t / beat) % 2 == 1:
+                sn = noise(0.09, 0.30, 0.03, lp=3)
+                out[o:o + len(sn)] += sn[:len(out) - o]
+            ho = o + int(SR * beat / 2)
+            if ho < len(out):
+                hat = noise(0.04, 0.16, 0.012, lp=2)
+                out[ho:ho + len(hat)] += hat[:len(out) - ho]
+            t += beat
     if echo_amt > 0:
         out = out + np.roll(out, int(SR * echo_delay)) * echo_amt
     save(name, out, peak=0.5)
@@ -256,4 +272,24 @@ theme_bgm("bgm_abyss", [_AM_LOW, _AM_LOW, _F_LOW, _C, _AM_LOW, _AM_LOW, _F_LOW, 
                         _AM_LOW, _F_LOW, _C, _E_LOW],
           arp_step=1.0, arp_wave="sine", arp_vol=0.14, arp_decay=0.4, bass_vol=0.32,
           echo_delay=0.5, echo_amt=0.35, arp_pat=(0, 1, 2, 1), pulse=True)
+# ---------------- v4.76：场景 BGM 三轨（菜单/营地、精英房、Boss 战） ----------------
+# 与五主题同规格 48 秒无缝循环；菜单=G 大调暖琶音慢速（营地感，与地牢小调区分）；
+# 精英=A 小调主题琶音加密 + 打击乐层（国际版建议「层主题+打击乐层」的落地形态）；
+# Boss=D 小调锯齿快琶音 + 双倍打击乐（快切由 Sfx 交叉淡化承担）。
+_GM = (49.0, [196.0, 246.9, 293.7]); _CM_HI = (65.4, [261.6, 329.6, 392.0])
+_EM_HI = (82.4, [164.8, 196.0, 246.9]); _DMaj = (73.4, [146.8, 185.0, 220.0])
+theme_bgm("bgm_menu", [_GM, _CM_HI, _EM_HI, _DMaj, _GM, _CM_HI, _EM_HI, _DMaj,
+                       _GM, _EM_HI, _CM_HI, _DMaj],
+          arp_step=1.0, arp_wave="sine", arp_vol=0.12, arp_decay=0.45, bass_vol=0.20,
+          pad_vol=0.04, echo_delay=0.5, echo_amt=0.3, arp_pat=(0, 1, 2, 1))
+_AM = (55.0, [220.0, 261.6, 329.6]); _F_HI = (87.3, [174.6, 220.0, 261.6])
+theme_bgm("bgm_elite", [_AM, _AM, _F_HI, _EM_HI, _AM, _AM, _F_HI, _EM_HI,
+                        _AM, _F_HI, _AM, _EM_HI],
+          arp_step=0.25, arp_wave="tri", arp_vol=0.13, arp_decay=0.10, bass_vol=0.30,
+          echo_delay=0.25, echo_amt=0.18, pulse=True, perc=1)
+theme_bgm("bgm_boss", [_DM, _DM, _BB, _DM, _DM, _BB, _AM_LOW, _DM,
+                       _DM, _BB, _C, _AM_LOW],
+          arp_step=0.25, arp_wave="saw", arp_vol=0.09, arp_decay=0.09, bass_vol=0.36,
+          echo_delay=0.25, echo_amt=0.15, arp_pat=(0, 2, 1, 2, 0, 2, 1, 0),
+          pulse=True, perc=2)
 print("done")

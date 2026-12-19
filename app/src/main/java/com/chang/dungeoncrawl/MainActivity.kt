@@ -179,7 +179,8 @@ class MainActivity : Activity() {
     // v3.28：主题名横幅（与 logToast 同款表面：限宽/底板/硬阴影、3.2 秒后 600ms 淡出）
     // + 上次已播报主题（-1 = 本次进游戏还没播过，enterGame 重置）
     private lateinit var themeBanner: TextView
-    private var lastThemeSeen = -1
+    private var lastThemeSeen = -1   // 仅主题横幅口径（v4.76 起音轨走 lastBgmTrack）
+    private var lastBgmTrack = -1     // v4.76 场景 BGM 现行轨，变化才切
     private val themeFadeRunnable = Runnable {
         if (::themeBanner.isInitialized && themeBanner.visibility == View.VISIBLE) {
             themeBanner.animate().alpha(0f).setDuration(600).withEndAction {
@@ -2451,11 +2452,12 @@ class MainActivity : Activity() {
         refreshAttrBadge()   // v3.9：角标随暂停键一起隐藏
         questToast.visibility = View.GONE
         questToastShown = false
-        // v3.28：回开始画面收起主题横幅并把 BGM 切回石砌原轨（菜单音乐口径统一）
+        // v4.76：回开始画面收起主题横幅并把 BGM 切回菜单/营地轨（营地弹窗同轨）
         if (::themeBanner.isInitialized) themeBanner.visibility = View.GONE
         mainHandler.removeCallbacks(themeFadeRunnable)
         lastThemeSeen = -1
-        Sfx.setMusicTheme(0)
+        lastBgmTrack = AudioLogic.BGM_MENU
+        Sfx.setMusicTheme(AudioLogic.BGM_MENU)
         gameView.visibility = View.GONE
         controlsView.visibility = View.GONE
         logToast.visibility = View.GONE
@@ -5823,8 +5825,19 @@ class MainActivity : Activity() {
             if (theme != lastThemeSeen) {
                 lastThemeSeen = theme
                 showThemeBanner(theme)
-                Sfx.setMusicTheme(theme)
             }
+            // v4.76 场景 BGM：同房 Boss/精英切专属轨，离房/清怪回主题轨；
+            // 审查 P1/P2：单次扫描算两标志 + lastBgmTrack 仅变化时调用，
+            // 防 Boss 死→精英→清房数帧连切叠淡化；交叉淡化/ducking 保留。
+            val pc = game.playerCell()
+            var bossHere = false; var eliteHere = false
+            for (m in game.monsters) {
+                if (m.hp <= 0 || m.roomCell != pc) continue
+                if (m.isBoss && !m.isEcho) bossHere = true
+                else if (m.elite && !m.isBoss) eliteHere = true
+            }
+            val track = AudioLogic.bgmTrackFor(theme, bossHere, eliteHere)
+            if (track != lastBgmTrack) { lastBgmTrack = track; Sfx.setMusicTheme(track) }
         }
         // v4.0：远征抉择弹窗——到达抉择层且本层未落定时弹（Game 在 descend 时已冻
         // 游戏；读档进抉择层同样命中现算量判定）。事件弹窗/暂停菜单在场时让行，

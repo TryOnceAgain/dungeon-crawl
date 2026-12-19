@@ -3262,8 +3262,9 @@ class Game(seed: Long = System.nanoTime()) {
     var reviveCoin = false
     /** 总防御 = 保底 + 四槽「有效防御」（基础 + 强化加成）之和。v2.8 前为基础之和，未强化件 effDef = def 逐值不变。 */
     val def: Int get() = armorDef + armorPieces.sumOf { it?.effDef() ?: 0 }
-    /** 升级所需经验：基础 20×等级；每周「天赋丰收」周 −25%（15×等级，整除无浮点）。 */
-    fun xpNext(): Int = if (weeklyRuleId() == WEEKLY_RULE_TALENT) 15 * level else 20 * level
+    /** v4.76 升级所需经验走 XpLogic：简单档冻结旧曲线 20×等级（天赋丰收周 15×）；
+     *  非简单档 20×等级^1.35 陡曲线（用户「升级太容易了」），天赋丰收周再 ×0.75。 */
+    fun xpNext(): Int = XpLogic.xpNext(level, difficulty, weeklyRuleId() == WEEKLY_RULE_TALENT)
     fun dmgScale(): Float = 1f + (level - 1) * LEVEL_DMG_RATE   // v4.38 数值: 等级伤害成长0.10->0.09配合怪血上调修TTK; v4.56 常量收口与 approxDamage 共用
 
     // ---- v1.7：角色 / 天赋 / 技能 ----
@@ -3422,6 +3423,8 @@ class Game(seed: Long = System.nanoTime()) {
     fun diffGoldMul(): Float = DifficultyLogic.gold(difficulty)
     fun diffXpMul(): Float = DifficultyLogic.xp(difficulty)
     fun diffEliteMul(): Float = DifficultyLogic.eliteMul(difficulty)
+    /** v4.76：精英个体血/攻难度乘区（简单恒 1 冻结；makeMonster 单点）。 */
+    fun diffEliteStatMul(): Float = DifficultyLogic.eliteStat(difficulty)
     /** v4.53：普通房混精英封顶按难度分档——简单/普通 45% 不变、困难 51%、噩梦 68%。 */
     fun diffEliteCap(): Float = DifficultyLogic.eliteCap(difficulty)
     /** v4.53 新漏斗：怪基础追击移速难度乘区（speedMul 链单点，冲锋/疾跑等技能速度不吃）。 */
@@ -6058,11 +6061,11 @@ class Game(seed: Long = System.nanoTime()) {
         // 20 层 ×1.50、无尽更深继续涨；精英 ×2.2 在 hpMul 内、本身不动）
         // v3.21：精英再叠一层精英深层系数（eliteDeepMulAt，斜率更浅：20 层 ×1.20）——
         // 普通/精英/Boss 三档分开：Boss 走 bossHpScale 自己的曲线、恒不吃深层系数。
-        val mHp = (b[0] * hpMul * (if (boss) diffBossHpMul() else diffMonHpMul()) * trialMul * ngHpMul() *
+        val mHp = (b[0] * hpMul * (if (boss) diffBossHpMul() else diffMonHpMul()) * (if (elite && !boss) diffEliteStatMul() else 1f) * trialMul * ngHpMul() *
             (if (boss) 1f else deepHpMulAt(effFloor()) * (if (elite) eliteDeepMulAt(effFloor()) else 1f))).toInt().coerceAtLeast(1)
         // v2.5：狂怒变异独立乘区（攻击 ×1.15，与难度/试炼连乘；生成/分裂/召唤/读档重建同口径）
         val furyAtkMul = if (floorMutation == MUT_FURY) MUT_FURY_ATK_MUL else 1f
-        val mAtk = ((b[1] + if (boss) bossAtkBonus(type) else BalanceLogic.monAtkFloorBonus(effFloor())) * (if (elite) BalanceLogic.ELITE_ATK_MUL else 1f) * diffAtkMul() * trialMul * furyAtkMul * ngAtkMul() * weeklyAtkMul()).toInt().coerceAtLeast(1)   // v2.9：层数项改读等效层；v4.9：怪物狂暴周 ×1.2（读档靠借用 mode+runSeed 复现）
+        val mAtk = ((b[1] + if (boss) bossAtkBonus(type) else BalanceLogic.monAtkFloorBonus(effFloor())) * (if (elite) BalanceLogic.ELITE_ATK_MUL else 1f) * (if (elite && !boss) diffEliteStatMul() else 1f) * diffAtkMul() * trialMul * furyAtkMul * ngAtkMul() * weeklyAtkMul()).toInt().coerceAtLeast(1)   // v2.9：层数项改读等效层；v4.9：怪物狂暴周 ×1.2（读档靠借用 mode+runSeed 复现）
         // v3.16：诅咒乘区——链尾对已取整的终值再乘一层（Boss 减半），刻意不并进上面的连乘式：
         // 接受诅咒瞬间对场上已生成怪的原地放大走同一组 curseScaled*、吃同一个已取整中间值，
         // 读档复现与原地放大逐值一致（见 curseScaledHp 注释）；生成/分裂/召唤/读档重建同此复现
@@ -8479,8 +8482,9 @@ class Game(seed: Long = System.nanoTime()) {
         if (m.isBoss) say(StoryText.bossLine(m.type, 2))   // v1.8：Boss 被击败台词
         // v3.18：血战房回报——本房一切击杀经验 ×1.5（按怪的 roomCell 在结算点判定，
         // m.xp 本体已含精英 ×2/狂怒烘入，此处只叠抉择乘区，不动 gainXp 漏斗本身）
+        // v4.76 审查 P1：Boss 大额经验不吃越级衰减（衰减只防浅层刷小怪）
         gainXp(if (eliteChoices[m.roomCell] == ELITE_CHOICE_BLOOD)
-            (m.xp * ELITE_BLOOD_XP_MUL).roundToInt() else m.xp)
+            (m.xp * ELITE_BLOOD_XP_MUL).roundToInt() else m.xp, decayable = !m.isBoss)
         // 掉落
         if (m.isBoss) {
             val drop = rollWeapon(minRarity = 2)
@@ -8788,14 +8792,14 @@ class Game(seed: Long = System.nanoTime()) {
         return g
     }
 
-    private fun gainXp(amount: Int) {
-        xp += (amount * diffXpMul() * metaXpMul(metaLv[META_XP]) * armorXpMul() * setXpMul() *
+    private fun gainXp(amount: Int, decayable: Boolean = true) {
+        xp += (amount * (if (decayable) XpLogic.decayMul(level, floor, difficulty) else 1f) * diffXpMul() * metaXpMul(metaLv[META_XP]) * armorXpMul() * setXpMul() *
             (if (floorCurse) CURSE_XP_MUL else 1f) * contractXpMul() * factorRewardMul()).roundToInt()   // v4.67 因子奖励倍率   // v1.8.2 难度漏斗 + v2.1 底蕴独立乘区 + v2.7 防具博学词条 + v2.8 霜语 2 件 ×1.10 + v3.16 诅咒回报层乘区 ×1.3（本层量；怪个体 xp 的狂怒烘入口径在 makeMonster，两处不重叠）+ v3.26 紧箍契约经验乘区 ×1.3（整局量，无契约恒 1.0 逐值不变）
         while (xp >= xpNext()) {
             xp -= xpNext()
             level++
             maxHp += CHAR_HP_GROWTH[character]   // v4.39 数值: 差异化成长
-            hp = min(maxHp, hp + maxHp / 3)
+            hp = min(maxHp, hp + maxHp / XpLogic.levelHealDiv(difficulty))   // v4.76：升级回血简单 1/3 冻结、非简单 1/5 收紧
             pendingDrafts++
             attrPoints += ATTR_POINTS_PER_LEVEL   // v3.9：每级 +3 属性点（静默累积，暂停菜单「属性」随时分配；与天赋 draft 并行不冲突）
             sfx("levelup")
@@ -12578,7 +12582,7 @@ return "$name 已离队。"
         if (npcServiceUsed) return -1
         npcServiceUsed = true
         val base = STORY_XP_BASE + STORY_XP_PER_FLOOR * min(floor, 20)
-        gainXp(base)
+        gainXp(base, decayable = false)   // v4.76 审查 P1：剧情一次性经验不吃越级衰减
         sfx("levelup")
         say("听完一段旧事，心里亮堂了些（经验 +$base）。")
         return base
@@ -15537,24 +15541,55 @@ object CodexLogic {
  *  对比口径随之变化）；种子局按所选难度吃新系数；NG+/试炼/契约/变异乘区
  *  正交叠乘不变；连战/无尽/远征同难度口径。收益小幅上调为部分补偿、已披露，
  *  幅度远小于威胁增幅，不抵消加难。 */
+/** v4.76 经验曲线纯逻辑（用户「升级太容易了」；参考国际版分段陡曲线+相对
+ *  等级衰减建议，按本游戏怪经验量级 6–22/只重新标定，未照抄其系数）：
+ *  简单档冻结旧曲线 20×等级；非简单档 20×等级^1.35（L1 20 不变、
+ *  L5 100→176 +76%、L10 200→448 +124%、L15 300→774 +158%，逐项披露）；
+ *  累计到 10 级 900→1686、到 15 级 2100→4559。天赋丰收周两档同 ×0.75。
+ *  模拟（50 种子全清怪经验）：旧曲线 f10 约 12 级/f20 约 20 级，
+ *  新曲线 f10 约 9 级/f20 约 14 级（未计剧情/宝箱等额外经验）。
+ *  越级衰减：等级超过层数+5 后每超 1 级经验 ×(1−0.12×超额)，下限 ×0.35
+ *  （简单档恒 1）；防浅层刷级。存档零迁移：xp/level 原样存，旧 xp 恒小于
+ *  新 xpNext（新曲线处处 ≥ 旧曲线），读档不会瞬间连升或负经验。 */
+object XpLogic {
+    fun xpNext(level: Int, diff: Int, weeklyTalent: Boolean): Int {
+        val lv = level.coerceAtLeast(1)
+        val base = if (diff == Game.DIFF_EASY) 20.0 * lv
+            else 20.0 * Math.pow(lv.toDouble(), 1.35)
+        val v = if (weeklyTalent) base * 0.75 else base
+        return kotlin.math.round(v).toInt().coerceAtLeast(1)
+    }
+    /** 越级经验衰减乘区（gainXp 单点；简单档恒 1）。 */
+    fun decayMul(level: Int, floor: Int, diff: Int): Float {
+        if (diff == Game.DIFF_EASY) return 1f
+        val excess = level - (floor.coerceAtLeast(1) + 5)
+        if (excess <= 0) return 1f
+        return maxOf(0.35f, 1f - 0.12f * excess)
+    }
+    /** 升级回血分母：简单 3（回 1/3 冻结）、非简单 5（回 1/5，−40%）。 */
+    fun levelHealDiv(diff: Int): Int = if (diff == Game.DIFF_EASY) 3 else 5
+}
+
 object DifficultyLogic {
     // 下标 = 难度档 0 简单 / 1 普通 / 2 困难 / 3 噩梦
-    // v4.60 用户第二次报「太简单」再加难（清单轮裁决：v4.53 后普通档模拟击杀
-    // 发数仍 <1，怪/Boss 血单项 +26% 突破 15% 帽、逐项披露（清单轮 GLM/MiMo
-    // 两家判原拟 +14.8% 不及）；其余单项 ≤15%；
-    // 简单档全表逐值不变保新手，金/经验仍冻结）
-    val MON_HP = floatArrayOf(0.75f, 1.45f, 1.95f, 2.45f)     // v4.60: 普通 1.15→1.45(+26.1%) 困难 1.55→1.95(+25.8%) 噩梦 1.95→2.45(+25.6%)
-    val BOSS_HP = floatArrayOf(0.75f, 1.45f, 1.88f, 2.32f)    // v4.60: 普通 1.15→1.45(+26.1%) 困难 1.49→1.88(+26.2%) 噩梦 1.84→2.32(+26.1%)
-    val ATK = floatArrayOf(0.8f, 1.30f, 1.62f, 1.88f)         // v4.60: 普通 1.15→1.30(+13.0%) 困难 1.43→1.62(+13.3%) 噩梦 1.66→1.88(+13.3%)
-    val GOLD = floatArrayOf(0.85f, 1f, 1.3f, 1.6f)            // 收益冻结不补偿(评审团共识: 补偿会被等级/武器吃掉抵消加难)
-    val XP = floatArrayOf(0.85f, 1f, 1.25f, 1.5f)             // 同上冻结
-    val ELITE_MUL = floatArrayOf(1f, 1.32f, 1.98f, 2.64f)     // v4.60: 普通房混精英 13.8%→15.8% / 20.6%→23.8% / 27.6%→31.7%(各+14.8%)
-    val ELITE_CAP = floatArrayOf(0.45f, 0.50f, 0.56f, 0.72f)  // v4.60: 普通 45%→50% 困难 51%→56% 噩梦 68%→72%
-    val SPEED = floatArrayOf(1f, 1.12f, 1.15f, 1.18f)         // v4.60: 普通 ×1.08→×1.12 困难 ×1.10→×1.15 噩梦 ×1.12→×1.18
-    val BOSS_CD = floatArrayOf(1f, 0.85f, 0.82f, 0.80f)       // v4.60: Boss 招式 CD 普通 ×0.90→×0.85 困难 ×0.88→×0.82 噩梦 ×0.85→×0.80(预警不变)
-    val SHARDS = floatArrayOf(1f, 1f, 1.25f, 1.85f)           // v4.60: 残响困难 1.15→1.25 噩梦 1.7→1.85(小幅补偿,远小于威胁增幅)
-    val POTION_HEAL_MUL = floatArrayOf(1f, 0.80f, 0.78f, 0.75f)  // v4.60: 药水回复普通 35%→32% 困难→31.2% 噩梦→30%(大药水同口径)
-    val POTION_PRICE_ADD = intArrayOf(0, 6, 6, 6)             // v4.60: 商店药水价非简单 25→28 金(深层价同 +6)
+    // v4.76 用户第三次报「还是太简单了，升级太容易了」再加难（逐项披露、可破
+    // 15% 帽；简单档全表逐值冻结保新手，金/经验收益仍冻结不补偿）：
+    // 怪血普通 +11.7%/困难 +11.8%/噩梦 +12.2%，Boss 血 +13.8%/+12.8%/+12.9%，
+    // 攻击 +9.2%/+9.9%/+9.6%，精英率 15.8%→18.0%/23.8%→27.0%/31.7%→36.0%，
+    // 精英个体血攻再 ×1.08/×1.10/×1.12，移速/Boss CD/药水回复/药水价见各行。
+    val MON_HP = floatArrayOf(0.75f, 1.62f, 2.18f, 2.75f)     // v4.76: 普通 1.45→1.62 困难 1.95→2.18 噩梦 2.45→2.75
+    val BOSS_HP = floatArrayOf(0.75f, 1.65f, 2.12f, 2.62f)    // v4.76: 普通 1.45→1.65 困难 1.88→2.12 噩梦 2.32→2.62
+    val ATK = floatArrayOf(0.8f, 1.42f, 1.78f, 2.06f)         // v4.76: 普通 1.30→1.42 困难 1.62→1.78 噩梦 1.88→2.06
+    val GOLD = floatArrayOf(0.85f, 1f, 1.3f, 1.6f)            // 收益冻结不补偿
+    val XP = floatArrayOf(0.85f, 1f, 1.25f, 1.5f)             // 同上冻结（曲线本身见 XpLogic）
+    val ELITE_MUL = floatArrayOf(1f, 1.50f, 2.25f, 3.00f)     // v4.76: 普通房混精英 15.8%→18.0% / 23.8%→27.0% / 31.7%→36.0%
+    val ELITE_CAP = floatArrayOf(0.45f, 0.52f, 0.60f, 0.75f)  // v4.76: 普通 50%→52% 困难 56%→60% 噩梦 72%→75%
+    val ELITE_STAT = floatArrayOf(1f, 1.08f, 1.10f, 1.12f)    // v4.76 新增: 精英个体血/攻乘区（简单恒 1）
+    val SPEED = floatArrayOf(1f, 1.14f, 1.18f, 1.21f)         // v4.76: 普通 ×1.12→×1.14 困难 ×1.15→×1.18 噩梦 ×1.18→×1.21
+    val BOSS_CD = floatArrayOf(1f, 0.80f, 0.78f, 0.76f)       // v4.76: Boss 招式 CD 普通 ×0.85→×0.80 困难 ×0.82→×0.78 噩梦 ×0.80→×0.76(预警不变)
+    val SHARDS = floatArrayOf(1f, 1f, 1.25f, 1.85f)           // 残响冻结
+    val POTION_HEAL_MUL = floatArrayOf(1f, 0.72f, 0.70f, 0.66f)  // v4.76: 药水回复普通 32%→28.8% 困难 31.2%→28% 噩梦 30%→26.4%(大药水同口径)
+    val POTION_PRICE_ADD = intArrayOf(0, 9, 9, 9)             // v4.76: 商店药水价非简单 28→31 金(深层价同 +9)
     private fun at(t: FloatArray, diff: Int): Float = t[diff.coerceIn(0, t.size - 1)]
     fun monHp(diff: Int): Float = at(MON_HP, diff)
     fun bossHp(diff: Int): Float = at(BOSS_HP, diff)
@@ -15562,6 +15597,7 @@ object DifficultyLogic {
     fun gold(diff: Int): Float = at(GOLD, diff)
     fun xp(diff: Int): Float = at(XP, diff)
     fun eliteMul(diff: Int): Float = at(ELITE_MUL, diff)
+    fun eliteStat(diff: Int): Float = at(ELITE_STAT, diff)
     fun eliteCap(diff: Int): Float = at(ELITE_CAP, diff)
     fun speed(diff: Int): Float = at(SPEED, diff)
     fun bossCd(diff: Int): Float = at(BOSS_CD, diff)
@@ -15570,8 +15606,8 @@ object DifficultyLogic {
     fun potionPriceAdd(diff: Int): Int = POTION_PRICE_ADD[diff.coerceIn(0, POTION_PRICE_ADD.size - 1)]
     /** v4.53 修复轮：旧档继续/每日口径提示文案（评审团首评共识：新旧系数混值
      *  与历史最佳口径变化须前置明示，不让玩家当 bug）。 */
-    const val NOTICE = "v4.60 难度再提升：新生成的怪物更强、高级武器更难获得（简单档不变）；各模式存档已独立，互不覆盖"
-    const val DAILY_NOTICE = "注：v4.60 起普通档难度再提升、高级武器获取门槛提高（同种子布局不变、怪数值与武器品质构成可不同），与旧版本历史最佳非同一口径。"
+    const val NOTICE = "v4.76 难度与升级节奏再提升：非简单档升级所需经验大幅上调、怪物与精英/Boss 更强、药水回复收紧（简单档不变）；旧存档可直接继续"
+    const val DAILY_NOTICE = "注：v4.76 起普通档难度与升级曲线再提升（同种子地形布局不变、怪构成/数值与升级节奏可不同），与旧版本历史最佳非同一口径。"
     /** 普通房混精英基础概率（f4 起，试炼/NG/契约/每周增量在调用点另叠）。 */
     fun eliteBaseP(diff: Int): Float = 0.12f * eliteMul(diff)
 }

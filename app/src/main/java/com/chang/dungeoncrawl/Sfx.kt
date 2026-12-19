@@ -49,6 +49,7 @@ object Sfx {
     private val lastPlayMs = HashMap<String, Long>()
     private var music: MediaPlayer? = null
     private var fadingOut: MediaPlayer? = null   // v4.51 交叉淡化中的旧轨
+    private var fadeStep: Runnable? = null      // v4.76 审查 P1：进行中的淡化回调，连切时先取消
     private var inForeground = false
     // v4.51：duck 包络（Handler 30ms 步进驱动，参数见 AudioLogic）
     private val handler = Handler(Looper.getMainLooper())
@@ -65,7 +66,10 @@ object Sfx {
     // 0 石砌沿用原 bgm_dungeon（开始菜单也播它）；其余四轨 v3.28 程序合成补齐
     // （scripts/gen_audio.py 的 theme_bgm 段）。切歌只由 MainActivity 在主题
     // 变化时调 setMusicTheme，Sfx 内部不读游戏状态。
-    val BGM_BY_THEME = arrayOf("bgm_dungeon", "bgm_lava", "bgm_ice", "bgm_void", "bgm_abyss")
+    // v4.76：尾加场景三轨（5 菜单/营地 bgm_menu、6 精英房 bgm_elite、7 Boss 战
+    // bgm_boss，gen_audio.py 程序合成）；选轨口径见 AudioLogic.bgmTrackFor。
+    val BGM_BY_THEME = arrayOf("bgm_dungeon", "bgm_lava", "bgm_ice", "bgm_void", "bgm_abyss",
+        "bgm_menu", "bgm_elite", "bgm_boss")
     private var musicTheme = -1
 
     var sfxEnabled = true
@@ -150,8 +154,8 @@ object Sfx {
                 }
             }
             if (music == null) {
-                musicTheme = 0
-                music = createMusic(BGM_BY_THEME[0])
+                musicTheme = AudioLogic.BGM_MENU   // v4.76：启动即菜单轨
+                music = createMusic(BGM_BY_THEME[AudioLogic.BGM_MENU])
             }
         } catch (e: Exception) { /* 音频初始化失败就全程静默，不影响游戏 */ }
     }
@@ -182,6 +186,7 @@ object Sfx {
             musicTheme = theme
             // v4.51：0.4s 等功率交叉淡化（旧轨淡出后释放；无旧轨/未在播直接切）
             if (old != null && old.isPlaying && musicEnabled && inForeground && !focusPaused) {
+                fadeStep?.let { handler.removeCallbacks(it) }; fadeStep = null
                 try { fadingOut?.release() } catch (e: Exception) { }
                 fadingOut = old
                 np.setVolume(0f, 0f)
@@ -196,6 +201,7 @@ object Sfx {
                         try { np.setVolume(base * gn, base * gn) } catch (e: Exception) { }
                         if (t < 1f) handler.postDelayed(this, 30L)
                         else {
+                            fadeStep = null
                             try { old.stop() } catch (e: Exception) { }
                             try { old.release() } catch (e: Exception) { }
                             if (fadingOut === old) fadingOut = null
@@ -203,6 +209,7 @@ object Sfx {
                         }
                     }
                 }
+                fadeStep = step
                 handler.post(step)
             } else {
                 try { old?.stop() } catch (e: Exception) { }
