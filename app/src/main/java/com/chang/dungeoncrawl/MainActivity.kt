@@ -4880,7 +4880,8 @@ class MainActivity : Activity() {
                 val cur = if (game.weapon.type == t && game.weapon.evolved > 0)
                     "（当前手持：${if (game.weapon.evolved == 1) "觉醒" else "狂怒"}形态）" else ""
                 val done = if (codexHas(CODEX_EVO_KEY, t)) "✨ 已进化过$cur\n" else ""
-                "\n${done}进化二选一（伤害 +25% · 出手更快）：\n· 觉醒：${Game.EVO_DESC[t]}\n· 狂怒：${Game.EVO_B_DESC[t]}"
+                "\n${done}进化二选一（伤害 +25% · 出手更快）：\n· 觉醒：${Game.EVO_DESC[t]}\n· 狂怒：${Game.EVO_B_DESC[t]}" +
+                    "\n升华二选一（进化后强化 +${Game.EVO2_ENHANCE_REQ} · ${Game.EVO2_PRICE} 金币，不可逆）：\n· 专精：${Game.evo2Desc(1)}\n· 共鸣：${Game.evo2Desc(2)}"
             } else ""
             val wpChips = mutableListOf("威力 ×$mulText" to UiKit.gold,
                 "${Game.CHAR_NAMES[Game.WP_OWNER[t]]}专属" to UiKit.treeElem)   // v4.80
@@ -7697,7 +7698,35 @@ class MainActivity : Activity() {
             val w = game.weapon
             val head = if (feedback != null) "崔三娘：「$feedback」\n\n" else ""
             when {
-                w.evolved > 0 -> talk.node(head + "崔三娘：「${StoryText.SMITH_EVO_DONE}」",
+                // v4.84：已升华——终态
+                w.evo2 > 0 -> talk.node(head + "崔三娘：「${StoryText.SMITH_EVO_DONE}」\n\n" +
+                    "当前武器：${w.displayName()}（升华·${Game.EVO2_NAMES[w.evo2]}：${Game.evo2Desc(w.evo2)}）",
+                    "返回" to { optionsNode() })
+                // v4.84：已进化未升华——强化达门槛才开升华二选一，未达明示差额
+                w.evolved > 0 && w.enhanceLv < Game.EVO2_ENHANCE_REQ -> talk.node(
+                    head + "升华：【${w.displayName()}】已进化，还差一步——先把这件武器强化到 +${Game.EVO2_ENHANCE_REQ}（当前 +${w.enhanceLv}），" +
+                        "再花 ${Game.EVO2_PRICE} 金币二选一升华（不可逆）：\n\n" +
+                        "⬆ 专精：${Game.evo2Desc(1)}\n⬆ 共鸣：${Game.evo2Desc(2)}",
+                    "返回" to { optionsNode() })
+                w.evolved > 0 -> talk.node(
+                    head + "升华：让【${w.displayName()}】再进一步——两种升华二选一（选定不可更改，作副武器时不生效、快切到手即生效）：\n\n" +
+                        "⬆ 专精：${Game.evo2Desc(1)}\n" +
+                        "⬆ 共鸣：${Game.evo2Desc(2)}\n\n" +
+                        "收费 ${Game.EVO2_PRICE} 金币（委托的免费锻造不算在这儿）。· 你的金币：🪙 ${game.gold}",
+                    "⬆ 专精（${Game.EVO2_PRICE} 金币）" to {
+                        when (game.tryEvolve2(1)) {
+                            0 -> evolveNode(StoryText.SMITH_EVO_OK)
+                            1 -> evolveNode(StoryText.SMITH_FORGE_POOR)
+                            else -> evolveNode(StoryText.SMITH_EVO_DONE)
+                        }
+                    },
+                    "⬆ 共鸣（${Game.EVO2_PRICE} 金币）" to {
+                        when (game.tryEvolve2(2)) {
+                            0 -> evolveNode(StoryText.SMITH_EVO_OK)
+                            1 -> evolveNode(StoryText.SMITH_FORGE_POOR)
+                            else -> evolveNode(StoryText.SMITH_EVO_DONE)
+                        }
+                    },
                     "返回" to { optionsNode() })
                 w.mods.size < w.slotCount() -> talk.node(
                     head + "崔三娘：「${StoryText.SMITH_EVO_NOMOD}」\n\n" +
@@ -7707,7 +7736,8 @@ class MainActivity : Activity() {
                     // v4.4：进化分支二选一——两张形态卡，通用增益相同，选定才扣费、返回不扣
                     head + "进化：让【${w.displayName()}】脱胎换骨——伤害 +25%、出手更快。两种形态二选一（选定不可更改）：\n\n" +
                         "✨ 觉醒形态：${Game.EVO_DESC[w.type]}\n" +
-                        "🔥 狂怒形态：${Game.EVO_B_DESC[w.type]}\n\n" +
+                        "🔥 狂怒形态：${Game.EVO_B_DESC[w.type]}\n" +
+                        "（进化后把这件强化到 +${Game.EVO2_ENHANCE_REQ}，还能再花 ${Game.EVO2_PRICE} 金币升华二选一：专精/共鸣）\n\n" +
                         "收费 ${Game.EVO_PRICE} 金币（委托的免费锻造不算在这儿）。· 你的金币：🪙 ${game.gold}",
                     "✨ 觉醒形态（${Game.EVO_PRICE} 金币）" to {
                         when (game.tryEvolve(1)) {

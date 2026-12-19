@@ -24,6 +24,7 @@ class Weapon(var type: Int, var rarity: Int, var power: Int,
     // v4.61：耐久（编码第 11 字段，旧编码缺省满耐久）+ 每件强化等级（第 12 字段，旧缺省 0）
     var durability: Int = Game.DURABILITY_MAX[rarity.coerceIn(0, Game.DURABILITY_MAX.size - 1)]
     var enhanceLv: Int = 0
+    var evo2: Int = 0   // v4.84 二段进化「升华」分支（编码第 13 字段）：0 未升华 / 1 专精 / 2 共鸣；旧编码缺省 0
     var wearAcc: Float = 0f          // 磨损累积器（瞬时量不入档：高速/简单档半耗靠它确定性折算）
     var durWarnTier: Int = 0         // 已警告钝化档（瞬时量；修理/强化回满后重置，二次钝化再警告）
     fun durabilityMax(): Int = Game.DURABILITY_MAX[rarity.coerceIn(0, Game.DURABILITY_MAX.size - 1)]
@@ -47,7 +48,7 @@ class Weapon(var type: Int, var rarity: Int, var power: Int,
     /** v3.11：显示名在显示层拼「觉醒·」前缀（基础名不改，编码/存档只存 evolved 标志）。
      *  v3.14：词条名同理在显示层拼后缀「·<词条名>」（如 稀有·雷电法杖·锋利）。 */
     fun displayName(): String = (if (durability <= 0) "破损·" else "") +
-        "${when (evolved) { 1 -> "觉醒·"; 2 -> "狂怒·"; else -> "" }}${Game.RARITY_NAMES[rarity]}·${Game.WP_NAMES[type]}" +
+        "${if (evo2 > 0) "升华·" else ""}${when (evolved) { 1 -> "觉醒·"; 2 -> "狂怒·"; else -> "" }}${Game.RARITY_NAMES[rarity]}·${Game.WP_NAMES[type]}" +
         (if (affix in Game.WAFF_NAMES.indices) "·${Game.WAFF_NAMES[affix]}" else "") +
         if (enhanceLv > 0) " +$enhanceLv" else ""
     // v4.56：等级成长与结算 dmgScale 同源常量（旧 0.10 与结算 0.09 漂移，
@@ -76,6 +77,7 @@ class Weapon(var type: Int, var rarity: Int, var power: Int,
         // v3.11：进化标记与专属效果（伤害 ×1.25 / 攻速间隔 ×0.92 的通用增益另在结算漏斗）
         if (evolved == 1) sb.append(" ✨觉醒：").append(Game.EVO_DESC[type])
         if (evolved == 2) sb.append(" 🔥狂怒：").append(Game.EVO_B_DESC[type])
+        if (evo2 in 1..2) sb.append(" ⬆升华·").append(Game.EVO2_NAMES[evo2]).append("：").append(Game.evo2Desc(evo2))
         sb.append(" 耐久 ").append(durability).append("/").append(durabilityMax())
         if (enhanceLv > 0) sb.append(" 强化 +").append(enhanceLv)
             .append("（伤害 +").append(enhanceLv * 4).append("%）")
@@ -101,7 +103,7 @@ class Weapon(var type: Int, var rarity: Int, var power: Int,
         // v3.11：第 9 字段 = 进化标志（0/1）；旧编码（7/8 字段）无此字段，decode 默认未进化
         // v3.14：第 10 字段 = 词条 id（-1 = 无）；旧编码（≤9 字段）无此字段，decode 默认无词条
         // v4.61：第 11/12 字段 = 耐久 / 每件强化等级（旧编码无此二字段，decode 缺省满耐久 / 未强化）
-        "$type|$rarity|$power|$crit|${(rateMul * 100).roundToInt()}|${(energyMul * 100).roundToInt()}|${if (split) 1 else 0}|${if (mods.isEmpty()) "-" else mods.joinToString(".")}|$evolved|$affix|$durability|$enhanceLv"
+        "$type|$rarity|$power|$crit|${(rateMul * 100).roundToInt()}|${(energyMul * 100).roundToInt()}|${if (split) 1 else 0}|${if (mods.isEmpty()) "-" else mods.joinToString(".")}|$evolved|$affix|$durability|$enhanceLv|$evo2"
     companion object {
         fun decode(s: String): Weapon? = try {
             val f = s.split("|")
@@ -125,6 +127,8 @@ class Weapon(var type: Int, var rarity: Int, var power: Int,
                 .coerceIn(0, w.durabilityMax())
             // v4.61：第 12 字段每件强化（旧编码缺省 0；clamp 0..ENHANCE_MAX）
             w.enhanceLv = (f.getOrNull(11)?.toIntOrNull() ?: 0).coerceIn(0, Game.ENHANCE_MAX)
+            // v4.84：第 13 字段升华分支（旧编码缺省 0；未进化武器恒 0，防非存档路径白嫖）
+            w.evo2 = if (w.evolved > 0) (f.getOrNull(12)?.toIntOrNull() ?: 0).coerceIn(0, 2) else 0
             w.durWarnTier = w.bluntTier()
             // v1.15：第 8 字段 = 已装改装件（旧编码无此字段 = 无改装）；
             // coerce 进合法范围、去重、截到槽数上限（主存档原始校验在 deserialize 另做）
@@ -1507,6 +1511,26 @@ class Game(seed: Long = System.nanoTime()) {
             "横扫：突刺弧宽 +80%、伤害 +10%（不前冲）", "巨轮：单轮伤害 +80%",
             "聚爆：主目标伤害 +10%、溅射伤害升至 95%", "集束雷：连锁 2 段但衰减更缓（65% / 30%）",
             "贯通炮：满蓄单发伤害 +90%，任意蓄力都穿透全场", "猎杀刺：单刺伤害 +55%、弹速 +25%")
+        // ---- v4.84：二段进化「升华分支」（一阶二选一已在 v4.4 落地，本版补二段成长）----
+        // 门槛：已进化（觉醒/狂怒任一）+ 本件强化 ≥EVO2_ENHANCE_REQ，费用 EVO2_PRICE，
+        // 二选一不可逆、跟武器本体走（编码第 13 字段，旧编码缺省 0 零迁移）。
+        // 专精：该武器伤害 ×1.10（weaponHitDamage 漏斗，只认该件；手持时经漏斗流入
+        // 技能/宠物/炮台/盟友等以 weaponHitDamage 为基准的结算，单项 +10% 披露）。
+        // 共鸣：手持时攻速 ×1.06 + 暴击 +4pt（effRateMul/effCritChance 漏斗）。
+        // 两支均不掷随机、不耗生成流/战斗流；作副武器时不生效（副被动口径不变），
+        // 快切到手即生效。委托 forgeFree 不适用（与进化同口径）。
+        const val EVO2_PRICE = 600
+        const val EVO2_ENHANCE_REQ = 3
+        const val EVO2_DMG_MUL = 1.10f
+        const val EVO2_RATE_MUL = 1.06f
+        const val EVO2_CRIT_ADD = 4
+        val EVO2_NAMES = arrayOf("", "专精", "共鸣")
+        /** 升华分支文案（数值与结算常量同源，describe/铁匠/图鉴共用）。 */
+        fun evo2Desc(branch: Int): String = when (branch) {
+            1 -> "该武器伤害 +${((EVO2_DMG_MUL - 1f) * 100).roundToInt()}%（手持时经伤害漏斗流入技能/宠物等）"
+            2 -> "手持时攻速 +${((EVO2_RATE_MUL - 1f) * 100).roundToInt()}%、暴击 +${EVO2_CRIT_ADD} 个百分点"
+            else -> ""
+        }
         // ---- v3.14：武器词条（暗黑式随机词缀——同一把武器掉出不同的味）----
         // 每把武器至多一条，跟武器本体走（编码第 10 字段，只存 id；数值按品质分档现算，
         // 品质不变故现算与存值等价）。分档系数 WAFF_TIER_MUL（下标 = rarity）：
@@ -4186,6 +4210,25 @@ class Game(seed: Long = System.nanoTime()) {
     }
 
     /**
+     * v4.84：铁匠二段进化「升华」——当前手持武器已进化且强化 ≥EVO2_ENHANCE_REQ 时，
+     * 花 EVO2_PRICE 金币二选一（1 专精 / 2 共鸣），不可逆、标志写回武器本体随编码走。
+     * 0=成功 1=金币不够 2=强化未达门槛 3=已升华 4=分支非法 5=尚未进化。
+     * forgeFree 不适用（与 tryEvolve 同口径，绝不读 forgeFree）。
+     */
+    fun tryEvolve2(branch: Int): Int {
+        if (branch !in 1..2) return 4
+        if (weapon.evo2 > 0) return 3
+        if (weapon.evolved <= 0) return 5
+        if (weapon.enhanceLv < EVO2_ENHANCE_REQ) return 2
+        if (gold < EVO2_PRICE) return 1
+        gold -= EVO2_PRICE
+        weapon.evo2 = branch
+        sfx("levelup")
+        say("【${weapon.displayName()}】完成了升华·${EVO2_NAMES[branch]}！${evo2Desc(branch)}。")
+        return 0
+    }
+
+    /**
      * v3.14：铁匠洗练词条——REFORGE_PRICE 金币重掷当前手持武器的词条：必出一条、八条等权，
      * 可能与原词条相同（手气口径，文案如实告知）；无词条武器洗练 = 补一条。
      * 重掷走战斗流 rnd（局内消费行为，不进生成流、不扰动每日/生成指纹的生成段）。
@@ -4202,7 +4245,8 @@ class Game(seed: Long = System.nanoTime()) {
     }
 
     /** v3.11：进化伤害乘区（独立乘区，只认传入武器的 evolved 标志；未进化恒 1.0 不变）。 */
-    private fun evoDmgMul(w: Weapon): Float = if (w.evolved > 0) EVO_DMG_MUL else 1f
+    private fun evoDmgMul(w: Weapon): Float =
+        (if (w.evolved > 0) EVO_DMG_MUL else 1f) * (if (w.evo2 == 1) EVO2_DMG_MUL else 1f)   // v4.84 专精
 
     /** v3.11：进化攻速乘区——按「攻击间隔 ×0.92」落地：effRateMul 是速率乘区（越大越快），
      *  故取 1/0.92 ≈ ×1.087，与疾射机簧「间隔 ×0.85 ⇔ 速率 ÷0.85」同口径。未进化恒 1.0。 */
@@ -4238,6 +4282,7 @@ class Game(seed: Long = System.nanoTime()) {
         attrRateMul() *   // v3.9：灵巧（每点攻速 +1.5%，独立乘区）
         subRateMul() *   // v4.80：副武器被动（攻速向）
         treeMul(TK_RATE) *   // v4.83：技能树（攻速向）
+        (if (weapon.evo2 == 2) EVO2_RATE_MUL else 1f) *   // v4.84 共鸣（手持）
         evoRateMul()   // v3.11：武器进化（间隔 ×0.92 ⇔ 速率 ÷0.92，独立乘区）
     // v2.1：慧眼是 +1.5pt/级的小数加项，故返回值改 Float（与鹰眼镜片的整数 +8pt 直接相加）；
     // 全 0 级时数值与旧 Int 版逐值相同（掷点改 nextFloat()*100，与 nextInt(100) 分布等价）。
@@ -4251,6 +4296,7 @@ class Game(seed: Long = System.nanoTime()) {
             metaCritAdd(metaLv[META_CRIT]) +   // v2.1：慧眼
             subCritAdd() +   // v4.80：副武器被动（暴击向）
             treeCritAdd() +   // v4.83：技能树（暴击向）
+            (if (weapon.evo2 == 2) EVO2_CRIT_ADD else 0) +   // v4.84 共鸣（手持）
             contractCritAdd()   // v4.55：脆甲契约 +8 个百分点（无契约恒 0）
 
     // ---- 实时战斗状态 ----
@@ -13742,6 +13788,13 @@ return "$name 已离队。"
             // 第 12 字段强化（在场时 0..ENHANCE_MAX，越界判损坏）
             if (ok && f.size >= 11 && f[10].toInt() !in 0..9999) ok = false
             if (ok && f.size >= 12 && f[11].toInt() !in 0..ENHANCE_MAX) ok = false
+            // v4.84：第 13 字段升华分支（在场只许 0/1/2 且须已进化；字段数 >13 判损坏）
+            if (ok && f.size > 13) ok = false
+            if (ok && f.size >= 13) {
+                val e2 = f[12].toInt()
+                if (e2 !in 0..2) ok = false
+                if (e2 > 0 && (f.size < 9 || (f[8] != "1" && f[8] != "2"))) ok = false
+            }
             ok
         }
     } catch (e: Exception) { false }
@@ -14140,6 +14193,13 @@ return "$name 已离队。"
             if (wf.size >= 9 && wf[8] != "0" && wf[8] != "1" && wf[8] != "2") bad()
             // v3.14：第 10 字段词条 id 原始校验（在场时只许 -1..7；旧档无此字段 = 无词条）
             if (wf.size >= 10) { val a = wf[9].toInt(); if (a < -1 || a >= WAFF_NAMES.size) bad() }
+            // v4.84：第 13 字段升华分支原始校验（与 weaponRawValid 同口径；字段数 >13 判损坏）
+            if (wf.size > 13) bad()
+            if (wf.size >= 13) {
+                val e2 = wf[12].toInt()
+                if (e2 !in 0..2) bad()
+                if (e2 > 0 && (wf.size < 9 || (wf[8] != "1" && wf[8] != "2"))) bad()
+            }
             val nWeapon = Weapon.decode(p[13]) ?: bad()
             val nDrafts = p.getOrNull(14)?.toIntOrNull() ?: 0  // 未完成的天赋三选一（旧档无此字段=0）
             val st = parts[4].split(",")
