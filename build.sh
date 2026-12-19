@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 export JAVA_HOME=$HOME/workspace/android-tools/jdk
 export PATH=$JAVA_HOME/bin:$HOME/workspace/android-tools/sdk/build-tools/34.0.0:$PATH
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
-ANDROID_JAR=$HOME/workspace/android-tools/sdk/platforms/android-35/android.jar
+ANDROID_JAR=$HOME/workspace/android-tools/sdk/platforms/android-36/android.jar
 GLIB=$HOME/workspace/android-tools/gradle/gradle-8.7/lib
 KOTLIN_STDLIB=$GLIB/kotlin-stdlib-1.9.22.jar
 KOTLINC_CP="$GLIB/kotlin-compiler-embeddable-1.9.22.jar:$KOTLIN_STDLIB:$GLIB/kotlin-reflect-1.9.22.jar:$GLIB/trove4j-1.0.20200330.jar:$GLIB/annotations-24.0.1.jar"

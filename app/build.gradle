@@ -2,11 +2,11 @@
 // The real build is ../build.sh (manual pipeline).
 android {
     namespace "com.chang.dungeoncrawl"
-    compileSdk 35
+    compileSdk 36
     defaultConfig {
         applicationId "com.chang.dungeoncrawl"
         minSdk 26
-        targetSdk 35
+        targetSdk 36
         versionCode 1
         versionName "1.0"
     }

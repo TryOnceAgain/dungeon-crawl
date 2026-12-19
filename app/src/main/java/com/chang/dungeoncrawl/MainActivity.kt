@@ -24,6 +24,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -244,6 +246,7 @@ class MainActivity : Activity() {
         // v1.7.8：崩溃捕获必须装在任何业务代码之前（堆栈落盘，下次启动可查看）
         CrashLog.install(this)
         super.onCreate(savedInstanceState)
+        registerPredictiveBack()  // v4.74：targetSdk36 预测返回默认开启，返回逻辑须走回调
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("dungeon", Context.MODE_PRIVATE)
         // 清掉旧格式进行中存档（v1.6 的 "run_v3" 与更早的 "save"）：按设计不兼容续玩，战绩键保留
@@ -5689,23 +5692,44 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onBackPressed() {
+    /**
+     * v4.74：targetSdk 36 起预测返回默认开启，系统不再派发 onBackPressed，
+     * 返回统一走 OnBackInvokedCallback（API 33+ 注册；更旧系统仍走
+     * onBackPressed，两路共用 handleBackPress，行为逐值不变）。
+     * 弹窗（AlertDialog）有自己的窗口返回派发，不受此回调影响。
+     */
+    private fun registerPredictiveBack() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                OnBackInvokedCallback { if (!handleBackPress()) finish() }
+            )
+        }
+    }
+
+    /** 返回键统一处理：true=已内部消费（编辑/关地图/暂停/局内吞掉），false=退出。 */
+    private fun handleBackPress(): Boolean {
         if (::controlsView.isInitialized && controlsView.editMode) {
             exitLayoutEdit()   // 编辑模式下返回键 = 完成
-            return
+            return true
         }
         if (::gameView.isInitialized && gameView.bigMapOpen) {
             gameView.closeBigMap()   // v4.21：大地图开着时返回键先关地图（恢复游玩）
-            return
+            return true
         }
         if (inGame && game.state == Game.STATE_PLAYING) {
             // 游戏中返回键 = 打开暂停菜单（事件弹窗开着时交给弹窗自己处理取消）
             if (game.pendingEvent == Game.EV_NONE && eventDialog?.isShowing != true) {
                 openPauseMenu()
             }
-        } else if (!inGame) {
-            super.onBackPressed()
+            return true
         }
+        return inGame  // 局内非游玩态吞掉返回（原行为）；局外放行退出
+    }
+
+    @Deprecated("targetSdk36 预测返回走 registerPredictiveBack；此路仅 API<33")
+    override fun onBackPressed() {
+        if (!handleBackPress()) super.onBackPressed()
     }
 
     /**
