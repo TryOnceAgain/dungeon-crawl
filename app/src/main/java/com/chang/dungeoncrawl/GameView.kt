@@ -134,6 +134,8 @@ class GameView(context: Context, private val game: Game) : View(context) {
     // v4.11：进化形态「团团」帧——同行深蓝染色（放大绘制 + 皇冠配饰另画）
     private var petEvoFrames: Array<Bitmap>? = null
     private var petEvoFramesF: Array<Bitmap>? = null
+    private var petBranchFrames: Array<Array<Bitmap>?> = arrayOfNulls(3)   // v4.85 分支染色
+    private var petBranchFramesF: Array<Array<Bitmap>?> = arrayOfNulls(3)
     private var monRun = arrayOfNulls<Array<Bitmap>>(16)
     private var monRunF = arrayOfNulls<Array<Bitmap>>(16)
     private var monW = IntArray(16)
@@ -357,6 +359,11 @@ class GameView(context: Context, private val game: Game) : View(context) {
                 val mulE = UiKit.petBubbleEvo; val addE = Color.rgb(25, 25, 80)
                 petEvoFrames = Array(base.size) { tintBmp(base[it], mulE, addE) ?: base[it] }
                 petEvoFramesF = flipped(petEvoFrames!!)
+                // v4.85：二段分支染色（拾光青绿 / 战泡橙红，与团团深蓝一眼可分）
+                for ((br, mulB) in listOf(1 to UiKit.petBubblePick, 2 to UiKit.petBubbleWar)) {
+                    petBranchFrames[br] = Array(base.size) { tintBmp(base[it], mulB, addE) ?: base[it] }
+                    petBranchFramesF[br] = flipped(petBranchFrames[br]!!)
+                }
             }
             // v2.4：治疗祭司——图集未占用行 orc_shaman（idle 368,236 / run 432,236，16×20，
             // ASSET-MAP 里原作召唤师备选、从未启用）：萨满法系人形，与祭司定位相符
@@ -2567,14 +2574,22 @@ class GameView(context: Context, private val game: Game) : View(context) {
             ovalRect.set(cxp2 - tile * 0.26f * scale * (1f - hop * 0.25f), cyp2 + tile * 0.24f,
                 cxp2 + tile * 0.26f * scale * (1f - hop * 0.25f), cyp2 + tile * 0.40f)
             canvas.drawOval(ovalRect, p)
-            val frames = if (evo) {
-                if (game.petFace < 0) petEvoFramesF else petEvoFrames
-            } else if (game.petFace < 0) petFramesF else petFrames
+            val branch = if (evo && game.petBranch in 1..2) game.petBranch else 0
+            val frames = when {
+                branch in 1..2 -> if (game.petFace < 0) petBranchFramesF[branch] else petBranchFrames[branch]
+                evo -> if (game.petFace < 0) petEvoFramesF else petEvoFrames
+                game.petFace < 0 -> petFramesF
+                else -> petFrames
+            }
             val bmp = if (spritesReady) frames?.get((game.petHopT * 6f).toInt() % 4) else null
             val w = tile * 0.62f * scale / squash
             val h = tile * 0.62f * scale * squash
             if (bmp == null || !drawBmp(canvas, bmp, cxp2, cyp2 + tile * 0.36f - lift, w, h)) {
-                p.color = if (evo) UiKit.petBubbleEvo else Color.rgb(90, 200, 255)
+                p.color = when (branch) {
+                    1 -> UiKit.petBubblePick
+                    2 -> UiKit.petBubbleWar
+                    else -> if (evo) UiKit.petBubbleEvo else Color.rgb(90, 200, 255)
+                }
                 ovalRect.set(cxp2 - w / 2, cyp2 + tile * 0.36f - lift - h, cxp2 + w / 2,
                     cyp2 + tile * 0.36f - lift)
                 canvas.drawOval(ovalRect, p)
@@ -2599,7 +2614,11 @@ class GameView(context: Context, private val game: Game) : View(context) {
                 }
                 p.color = Color.rgb(250, 200, 60)
                 canvas.drawPath(path, p)
-                p.color = Color.rgb(220, 60, 80)
+                p.color = when (branch) {   // v4.85 皇冠宝石随分支变色
+                    1 -> Color.rgb(60, 220, 140)
+                    2 -> Color.rgb(255, 140, 40)
+                    else -> Color.rgb(220, 60, 80)
+                }
                 canvas.drawCircle(cxp2, crownBaseY - chh * 0.32f, tile * 0.045f, p)
             }
         }

@@ -608,8 +608,17 @@ class MainActivity : Activity() {
     private fun petEvoUnlockedPref(): Boolean = prefs.getBoolean("pet_evo_unlocked", false)
     private fun petEvoFormPref(): Boolean =
         petEvoUnlockedPref() && prefs.getInt("pet_evo_form", 1).coerceIn(0, 1) == 1
-    /** v4.11：宠物当前名字（残响页文案随形态）。 */
-    private fun petNamePref(): String = if (petEvoFormPref()) Game.PET_EVO_NAME else Game.PET_NAME
+    // v4.85：宠物二段分支（pet_branch 0 未选/1 拾光/2 战泡；未进化解锁恒读 0
+    // 防改 prefs 白嫖，与 pet_evo_form 同口径）
+    private fun petBranchPref(): Int =
+        if (petEvoUnlockedPref()) prefs.getInt("pet_branch", 0).coerceIn(0, 2) else 0
+    /** v4.11：宠物当前名字（残响页文案随形态；v4.85 分支生效带前缀）。 */
+    private fun petNamePref(): String = when {
+        petEvoFormPref() && petBranchPref() in 1..2 ->
+            Game.PET_BRANCH_NAMES[petBranchPref()] + Game.PET_EVO_NAME
+        petEvoFormPref() -> Game.PET_EVO_NAME
+        else -> Game.PET_NAME
+    }
 
     /**
      * 把六系等级快照交给 Game（Game.metaLv）。开局（forLoad=false）：取当前等级、写
@@ -642,6 +651,7 @@ class MainActivity : Activity() {
             // v4.64：开局定格进 Game 本局身份（随存档 parts[46] 主/备恢复），
             // 不再写全局 meta_run_*（跨模式共用是结算漏发根因）；旧键保留只读兼容。
             game.bindRunIdentity(newRunId(), currentMetaSnapshot(), codexTotals().first)
+            game.petBranch = petBranchPref()   // v4.85：分支开局定格（随 parts[54] 入档）
             game.supplyRun = false
             return
         }
@@ -655,6 +665,7 @@ class MainActivity : Activity() {
         game.petAtkLv = snap[Game.META_NAMES.size + 2]
         game.petEvoUnlocked = snap[Game.META_NAMES.size + 3] == 1
         game.petEvoForm = snap[Game.META_NAMES.size + 4] == 1
+        game.petBranch = petBranchPref()   // v4.85：读档兜底（parts[54] 在场时 deserialize 覆盖）
     }
 
     /** v4.64：旧档（parts[46] 无 runId/快照）首次读档迁移——分配独立 runId
@@ -4192,6 +4203,30 @@ class MainActivity : Activity() {
                 }
             }
         }
+        // v4.85：二段进化分支二选一（前置团团解锁、600 残响、不可逆；
+        // 判定走 Game.petBranchBuyCode 与自测同源，按钮热区沿用 50dp）
+        fun petBranchBtn(branch: Int) = dialogJellyButton("") {
+            when (Game.petBranchBuyCode(petEvoUnlockedPref(), petBranchPref(), metaShards(), branch)) {
+                0 -> {
+                    prefs.edit()
+                        .putInt("meta_shards", metaShards() - Game.PET_BRANCH_COST)
+                        .putInt("pet_branch", branch)
+                        .putInt("pet_evo_form", 1)   // 选分支默认使用进化形态
+                        .apply()
+                    Toast.makeText(this,
+                        "🎉 ${Game.PET_EVO_NAME}二段进化为【${Game.PET_BRANCH_NAMES[branch]}】！" +
+                            Game.petBranchDesc(branch) + "（不可更改）",
+                        Toast.LENGTH_LONG).show()
+                    refresh()
+                }
+                1 -> Toast.makeText(this, "残响不足（需 ${Game.PET_BRANCH_COST}）", Toast.LENGTH_SHORT).show()
+                2 -> Toast.makeText(this, "需先解锁团子进化（团团），才能二段进化", Toast.LENGTH_SHORT).show()
+                3 -> Toast.makeText(this, "二段分支已选定，不可更改", Toast.LENGTH_SHORT).show()
+                else -> Toast.makeText(this, "分支非法", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val petBranchBtn1 = petBranchBtn(1)
+        val petBranchBtn2 = petBranchBtn(2)
         val petTitleTv = TextView(this).apply {
             textSize = UiKit.textBody
             typeface = Typeface.DEFAULT_BOLD
@@ -4287,15 +4322,25 @@ class MainActivity : Activity() {
             // v4.11：名字/半径/泡泡数值随进化形态）
             val pickLv = petPickLvPref()
             val evolved = petEvoFormPref()
-            val rangeNow = Game.PET_PICK_BASE + Game.PET_PICK_PER_LV * pickLv +
-                if (evolved) Game.PET_EVO_PICK_BONUS else 0f
-            petTitleTv.text = "宠物 · ${petNamePref()}" + if (evolved) "（进化形态）" else ""
+            val branchNow = petBranchPref()
+            val rangeNow = (Game.PET_PICK_BASE + Game.PET_PICK_PER_LV * pickLv +
+                if (evolved) Game.PET_EVO_PICK_BONUS else 0f) *
+                if (evolved && branchNow == 1) Game.PET_BRANCH_PICK_MUL else 1f
+            petTitleTv.text = "宠物 · ${petNamePref()}" + when {
+                evolved && branchNow in 1..2 -> "（二段进化·${Game.PET_BRANCH_NAMES[branchNow]}）"
+                evolved -> "（进化形态）"
+                else -> ""
+            }
             petEffTv.text = "跟随拾取金币/药水/药剂（半径 ${"%.1f".format(rangeNow)} 格）" +
                 when {
                     petAtkLvPref() < 1 -> "；攻击型未解锁"
                     evolved -> "；攻击型：每 1.6 秒吐泡泡（武器伤害 45%）"
                     else -> "；攻击型：每 2 秒吐泡泡（武器伤害 30%）"
-                } + "\n宠物羁绊（套装 2 件激活、4 件不叠加）：守望主动技量+10% · 疾风泡泡间隔−7.5% · 熔火泡泡伤害+7% · 霜语主动技CD 40秒；双套共鸣另拾取+0.3格"
+                } + (if (branchNow in 1..2)
+                    "\n二段分支【${Game.PET_BRANCH_NAMES[branchNow]}】：${Game.petBranchDesc(branchNow)}" +
+                        if (evolved) "" else "（切回团团形态生效）"
+                else "\n二段进化（团团深化，${Game.PET_BRANCH_COST} 残响二选一、不可更改）：拾光 ${Game.petBranchDesc(1)}；战泡 ${Game.petBranchDesc(2)}") +
+                "\n宠物羁绊（套装 2 件激活、4 件不叠加）：守望主动技量+10% · 疾风泡泡间隔−7.5% · 熔火泡泡伤害+7% · 霜语主动技CD 40秒；双套共鸣另拾取+0.3格"
             petToggleBtn.text = if (petOnPref()) "携带${petNamePref()}：开（点按关闭）"
                 else "携带${petNamePref()}：关（点按开启）"
             when {
@@ -4320,6 +4365,23 @@ class MainActivity : Activity() {
                     petEvoBtn.text = "解锁团子进化 · ${Game.PET_EVO_COST} 残响"; UiKit.setDimmed(petEvoBtn, false) }
                 else -> {
                     petEvoBtn.text = "团子进化 · ${Game.PET_EVO_COST} 残响（不足）"; UiKit.setDimmed(petEvoBtn, true) }
+            }
+            // v4.85：二段分支按钮三态（未解锁进化/可买/不足/已选/另一支关闭）
+            for ((btn, br) in listOf(petBranchBtn1 to 1, petBranchBtn2 to 2)) {
+                when {
+                    branchNow == br -> {
+                        btn.text = "二段进化【${Game.PET_BRANCH_NAMES[br]}】· 已选定"; UiKit.setDimmed(btn, false) }
+                    branchNow in 1..2 -> {
+                        btn.text = "二段进化【${Game.PET_BRANCH_NAMES[br]}】· 已关闭"; UiKit.setDimmed(btn, true) }
+                    !petEvoUnlockedPref() -> {
+                        btn.text = "二段进化【${Game.PET_BRANCH_NAMES[br]}】· 需先解锁团团"; UiKit.setDimmed(btn, true) }
+                    bal >= Game.PET_BRANCH_COST -> {
+                        btn.text = "二段进化【${Game.PET_BRANCH_NAMES[br]}】· ${Game.PET_BRANCH_COST} 残响（不可更改）"
+                        UiKit.setDimmed(btn, false) }
+                    else -> {
+                        btn.text = "二段进化【${Game.PET_BRANCH_NAMES[br]}】· ${Game.PET_BRANCH_COST} 残响（不足）"
+                        UiKit.setDimmed(btn, true) }
+                }
             }
         }
         for (i in Game.META_NAMES.indices) {
@@ -4373,6 +4435,8 @@ class MainActivity : Activity() {
         petCard.addView(petPickBtn)
         petCard.addView(petAtkBtn)
         petCard.addView(petEvoBtn)
+        petCard.addView(petBranchBtn1)   // v4.85 二段分支
+        petCard.addView(petBranchBtn2)
         metaContent.addView(petCard)
         // v4.7：皮肤染色区（宠物区之后；纯外观，每套 ${Game.SKIN_COST} 残响解锁）
         metaContent.addView(skinHeadTv) // v4.72：区头带收集进度（refresh 更新）

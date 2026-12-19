@@ -2986,6 +2986,31 @@ class Game(seed: Long = System.nanoTime()) {
         const val PET_EVO_SPEED_MUL = 1.15f     // 进化形态跟随速度上限 +15%
         const val PET_NAME = "团子"
         const val PET_EVO_NAME = "团团"
+        // ---- v4.85：宠物二段进化分支（团团深化；前置进化解锁，600 残响二选一
+        // 不可逆，局外量存 prefs pet_branch；仅进化形态生效，切回团子全关）----
+        // 数值单项 ≤15%：拾光拾取半径 ×1.12 + 可吸能量/爱心；战泡泡泡伤害
+        // ×1.12、间隔 ×0.94（DPS 合计约 +19.1%，披露）。不掷随机、不耗双流。
+        const val PET_BRANCH_COST = 600
+        const val PET_BRANCH_PICK_MUL = 1.12f    // 拾光：拾取半径乘区
+        const val PET_BRANCH_DMG_MUL = 1.12f     // 战泡：泡泡伤害乘区
+        const val PET_BRANCH_CD_MUL = 0.94f      // 战泡：吐泡泡间隔乘区
+        val PET_BRANCH_NAMES = arrayOf("", "拾光", "战泡")
+        /** v4.85：分支文案（与结算常量同源现算，百分比由常量派生不写死）。 */
+        fun petBranchDesc(branch: Int): String = when (branch) {
+            1 -> "拾取半径 +${((PET_BRANCH_PICK_MUL - 1f) * 100).toInt()}%，且能吸来能量/爱心"
+            2 -> "泡泡伤害 +${((PET_BRANCH_DMG_MUL - 1f) * 100).toInt()}%、" +
+                "间隔 −${((1f - PET_BRANCH_CD_MUL) * 100).toInt()}%"
+            else -> ""
+        }
+        /** v4.85：分支购买判定（纯函数，残响页与自测共用）：0 可买 /
+         *  1 残响不足 / 2 未进化解锁 / 3 已选分支不可改 / 4 分支非法。 */
+        fun petBranchBuyCode(evoUnlocked: Boolean, current: Int, shards: Int, branch: Int): Int = when {
+            branch !in 1..2 -> 4
+            !evoUnlocked -> 2
+            current in 1..2 -> 3
+            shards < PET_BRANCH_COST -> 1
+            else -> 0
+        }
         // ---- v4.16：宠物主动技（携带即有，攻击型未解锁也可放；形态即技能、CD 共享）----
         const val PET_SKILL_CD = 45f            // 主动技冷却（秒，局内时间暂停不计）
         const val PET_HEAL_FRAC = 0.20f         // 团子「治愈泡泡」：回复生命上限 20%
@@ -3784,6 +3809,7 @@ class Game(seed: Long = System.nanoTime()) {
     var petAtkLv = 0            // 攻击型解锁快照（0/1）
     var petEvoUnlocked = false  // v4.11：进化「团团」解锁快照（前置攻击型，残响页 400 解锁）
     var petEvoForm = false      // v4.11：当前形态快照（true=团团；未解锁时恒不生效，防改 prefs 白嫖）
+    var petBranch = 0           // v4.85：二段分支快照（0 未选/1 拾光/2 战泡；入 parts[54]）
     var petFx = -99f; var petFy = -99f   // 位置（格坐标；-99 = 未就位，首帧瞬移到玩家身边）
     var petFace = 1             // 朝向（1 右 / -1 左，GameView 翻转精灵用）
     var petMoving = false       // 本帧是否在跟随移动（蹦跳频率/帧选择用）
@@ -3793,12 +3819,19 @@ class Game(seed: Long = System.nanoTime()) {
     private var petFloorSeen = -1   // 上次就位层号：换层/读档（置 -1）触发瞬移
     /** v4.11：进化形态是否生效（已解锁且当前形态选团团；形态即数值开关）。 */
     fun petEvolved(): Boolean = petEvoUnlocked && petEvoForm
-    /** v4.11：宠物当前名字（残响页/播报随形态变化）。 */
-    fun petName(): String = if (petEvolved()) PET_EVO_NAME else PET_NAME
+    /** v4.85：二段分支是否生效（已选且当前为进化形态；切回团子全关）。 */
+    fun petBranchActive(branch: Int): Boolean = petEvolved() && petBranch == branch
+    /** v4.11：宠物当前名字（残响页/播报随形态变化；v4.85 分支生效带前缀）。 */
+    fun petName(): String = when {
+        petBranchActive(1) || petBranchActive(2) -> PET_BRANCH_NAMES[petBranch] + PET_EVO_NAME
+        petEvolved() -> PET_EVO_NAME
+        else -> PET_NAME
+    }
     /** v4.6：宠物当前拾取半径（基础 + 升级；v4.11 进化形态再 +1.0 格）。 */
-    fun petPickRange(): Float = PET_PICK_BASE + PET_PICK_PER_LV * petPickLv +
+    fun petPickRange(): Float = (PET_PICK_BASE + PET_PICK_PER_LV * petPickLv +
         (if (petEvolved()) PET_EVO_PICK_BONUS else 0f) +
-        (if (petOn && resonanceId() >= 0) PET_RESONANCE_PICK else 0f)   // v4.50 驯兽共鸣
+        (if (petOn && resonanceId() >= 0) PET_RESONANCE_PICK else 0f)) *   // v4.50 驯兽共鸣
+        (if (petBranchActive(1)) PET_BRANCH_PICK_MUL else 1f)   // v4.85 拾光
     /** v4.50：宠物羁绊是否激活（携带宠物+该套装达2件档；4件不叠加、脱装回退）。 */
     fun petBondActive(setId: Int): Boolean = petOn && setTier(setId) >= 1
     /** v4.50：当前激活的宠物羁绊文案（背包/图鉴披露；无激活返回空表）。 */
@@ -3813,10 +3846,12 @@ class Game(seed: Long = System.nanoTime()) {
      *  宠物是常驻伙伴）。 */
     fun petDamage(): Int = max(1, (weaponHitDamage(weapon) *
         (if (petEvolved()) PET_EVO_DMG_FRAC else PET_DMG_FRAC) *
-        (if (petBondActive(SET_EMBER)) PET_BOND_EMBER_MUL else 1f)).roundToInt())   // v4.50 熔火羁绊
+        (if (petBondActive(SET_EMBER)) PET_BOND_EMBER_MUL else 1f) *
+        (if (petBranchActive(2)) PET_BRANCH_DMG_MUL else 1f)).roundToInt())   // v4.50 熔火羁绊 / v4.85 战泡
     /** v4.11：吐泡泡间隔（团子 2.0 秒 / 团团 1.6 秒）。 */
     fun petAtkInterval(): Float = (if (petEvolved()) PET_EVO_ATK_CD else PET_ATK_CD) *
-        (if (petBondActive(SET_GALE)) PET_BOND_GALE_MUL else 1f)   // v4.50 疾风羁绊
+        (if (petBondActive(SET_GALE)) PET_BOND_GALE_MUL else 1f) *   // v4.50 疾风羁绊
+        (if (petBranchActive(2)) PET_BRANCH_CD_MUL else 1f)   // v4.85 战泡
     // ---- v4.13：武器熟练度（局外养成量，prefs wp_mastery_<type>）----
     // 与残响轨不同：本局内累计即时生效（升级当场涨伤），MainActivity 开局/读档时
     // 把 prefs 计数灌入本数组，局内增量经 masteryPersistHook 节流落盘（每 20 杀/
@@ -4702,7 +4737,11 @@ class Game(seed: Long = System.nanoTime()) {
         lines += depth
         lines += "击杀 $kills · 最高连击 $maxCombo · 金币 $gold"
         lines += "武器：${weapon.displayName()}"
-        if (petOn) lines += "宠物：${petName()}" + if (petEvolved()) "（进化形态）" else ""
+        if (petOn) lines += "宠物：${petName()}" + when {
+            petBranchActive(1) || petBranchActive(2) -> "（二段进化·${PET_BRANCH_NAMES[petBranch]}）"
+            petEvolved() -> "（进化形态）"
+            else -> ""
+        }
         lines += "用时 ${sec / 60} 分 ${sec % 60} 秒"
         lines += "种子码：${formatSeedCode(seedCode())}"
         return title to lines
@@ -10793,14 +10832,23 @@ class Game(seed: Long = System.nanoTime()) {
      *  装备类（武器/防具/改装）与能量/爱心不吸附，避免误触换装弹窗。只改 Item 浮点位置。 */
     private fun updateMagnet(dt: Float) {
         for (item in items) {
-            if (item.kind != I_GOLD && item.kind != I_POTION && item.kind != I_ELIXIR) continue
+            // v4.85 拾光：能量/爱心也可被宠物吸来（只锁宠物、不锁玩家磁铁，
+            // 玩家磁铁口径不变；入账仍走 checkTriggers 同一 pickUp 收口）
+            val petOnly = item.kind == I_ENERGY || item.kind == I_HEART
+            if (petOnly && !petBranchActive(1)) continue
+            // v4.85 审查 P2：满血/满能量时不锁爱心/能量（留地待需，防静默浪费；
+            // 已锁定在途的不回退，玩家走近踩踏拾取口径不变）
+            if (petOnly && item.magnetTarget == 0 &&
+                ((item.kind == I_HEART && hp >= maxHp) ||
+                 (item.kind == I_ENERGY && energy >= MAX_ENERGY))) continue
+            if (!petOnly && item.kind != I_GOLD && item.kind != I_POTION && item.kind != I_ELIXIR) continue
             // v4.6：锁定制——未锁定时玩家磁铁优先（1.6 格内先锁玩家），否则宠物在
             // 拾取半径内锁宠物；锁定后只飞向该方、另一方不再吸（防双吸/重复入账）。
             // 入账仍只在 checkTriggers 一处 remove+pickUp，先到谁算谁、绝不双份。
             if (item.magnetTarget == 0) {
                 val dp = hypot(fx - item.cx(), fy - item.cy())
                 item.magnetTarget = when {
-                    dp <= MAGNET_RANGE -> 1
+                    !petOnly && dp <= MAGNET_RANGE -> 1
                     petOn && petFx > -50f &&
                         hypot(petFx - item.cx(), petFy - item.cy()) <= petPickRange() -> 2
                     else -> 0
@@ -13765,6 +13813,10 @@ return "$name 已离队。"
         // v4.83：尾部技能树段（parts[53]：三层选择 0=未选/1=左/2=右）——53 段旧档
         // 缺省全未选零迁移；旧版读新档忽略本段、回写时选择丢失（降级披露，同 parts[52] 口径）。
         sb.append(';').append(treePicks.joinToString(","))
+        // v4.85：尾部宠物二段分支段（parts[54]：0 未选/1 拾光/2 战泡）——54 段
+        // 旧档无此段，deserialize 保留读档前 prefs 兜底值（旧局续玩不丢分支）；
+        // 旧版读新档忽略本段、回写丢失分支（降级披露，同 parts[53] 口径）。
+        sb.append(';').append(petBranch.coerceIn(0, 2))
         return sb.toString()
     }
 
@@ -14072,6 +14124,15 @@ return "$name 已离队。"
                     nTreePicks[i] = tf2[i].toInt()
                     if (nTreePicks[i] !in 0..2) bad()
                 }
+            }
+            // v4.85：宠物二段分支段（parts[54]）——无此段旧档 nPetBranch=-1
+            // （落定时保留 prefs 兜底）；在场只许单个 0..2，越界/多字段判损坏。
+            // 与快照进化解锁的交叉校验在 parts[46] 解析后（见下）。
+            var nPetBranch = -1
+            if (parts[0] == "v14" && parts.size > 54 && parts[54].isNotEmpty()) {
+                if (parts[54].contains(',')) bad()
+                nPetBranch = parts[54].toInt()
+                if (nPetBranch !in 0..2) bad()
             }
             // v2.4：试炼段（v11 尾部 parts[20]：trialActive,trialNext,trialStairsX,trialStairsY）
             // 须在解析怪物之前定下 trialActive——makeMonster 的试炼乘区靠它复现 maxHp/atk；
@@ -14772,6 +14833,10 @@ return "$name 已离队。"
                     else if (nChestArmorSlot !in ws.indices) bad()
                 }
             }
+            // v4.85：分支与快照交叉校验——已选分支必须有快照且进化已解锁，
+            // 否则判损坏（防手工拼档白嫖分支；无 parts[54] 旧档不走此路）。
+            if (nPetBranch > 0 && (nRunSnapshot == null ||
+                nRunSnapshot[META_NAMES.size + 3] != 1)) bad()
             // —— 校验全过，一次性写入活对象 ——
             tiles = nTiles
             fx = nFx; fy = nFy; hp = nHp; maxHp = nMaxHp
@@ -14963,6 +15028,7 @@ return "$name 已离队。"
             subWeapon = nSubWeapon
             sigHitCount = nSigHit   // v4.80（52 段旧档缺省 0）
             nTreePicks.copyInto(treePicks)   // v4.83（53 段旧档缺省全未选）
+            if (nPetBranch >= 0) petBranch = nPetBranch   // v4.85（无段旧档保留 prefs 兜底）
             // v4.80 旧档转换：主/副/背包中不合规武器自动转换为本角色专属武器
             // （类型按奇偶映射、其余字段全保留，不丢档不贬值；新档恒合规零触发）
             weapon.type = convertWeaponTypeFor(character, weapon.type)
@@ -15592,7 +15658,7 @@ object SaveCode {
         "ach_kills_total", "ach_reward_mask", "ach_trials_total", "ach_wins_total",
         "char", "daily_clears_total", "daily_streak", "difficulty",
         "endless_deepest", "endless_kills", "meta_shards", "mode", "music_vol",
-        "ng", "ng_max_unlocked", "pet_atk_lv", "pet_evo_form", "pet_pick_lv",
+        "ng", "ng_max_unlocked", "pet_atk_lv", "pet_branch", "pet_evo_form", "pet_pick_lv",
         "rec_deepest", "rec_kills", "rush_best_kills", "rush_best_round",
         "sfx_vol", "stats_abyss_runs", "stats_abyss_shards",
         "stats_daily_best_floor", "stats_daily_best_kills", "stats_deaths",

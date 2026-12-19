@@ -133,6 +133,8 @@ object UiKit {
     val trackDark = Color.rgb(36, 34, 38)        // 进度条槽
     val petBubble = Color.rgb(140, 196, 220)     // 团子泡泡
     val petBubbleEvo = Color.rgb(96, 148, 204)   // 团团泡泡
+    val petBubblePick = Color.rgb(110, 210, 160)  // v4.85 拾光团团（青绿）
+    val petBubbleWar = Color.rgb(240, 140, 90)    // v4.85 战泡团团（橙红）
     val atkPressed = Color.rgb(128, 78, 64)     // 攻击键按下态
 
     /** 任意 token 色换 alpha（面板半透底等不再散写 argb 字面量）。 */
