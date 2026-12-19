@@ -1615,21 +1615,41 @@ class GameView(context: Context, private val game: Game) : View(context) {
                     textPaint.textSize = tile * 0.3f
                     drawNameTag(canvas, name, ox, oy - tile * 0.62f, tile, nameColor)
                 }
-                wobj(lay.camp, "营", Color.rgb(196, 120, 52), "原野营地", Color.rgb(245, 197, 66), game.worldCampRested)
+                wobj(lay.camp, "营", Color.rgb(196, 120, 52),
+                    if (game.worldRegion == 1) "霜烬营地" else "原野营地",
+                    Color.rgb(245, 197, 66), game.worldCampRested)
                 wobj(lay.cave, "窟", Color.rgb(52, 44, 66), "地窟入口", Color.rgb(206, 178, 255), false)
-                val lmGlyph = arrayOf("碑", "树", "塔")
+                val lmGlyph = if (game.worldRegion == 1) arrayOf("碑", "烬", "台") else arrayOf("碑", "树", "塔")
                 for (i in lay.landmarks.indices) {
                     val seen = game.worldLandmarkMask and (1 shl i) != 0
-                    wobj(lay.landmarks[i], lmGlyph[i], Color.rgb(90, 140, 110),
-                        WorldLogic.LANDMARK_NAMES[i], Color.rgb(160, 230, 180), seen)
+                    wobj(lay.landmarks[i], lmGlyph[i],
+                        if (game.worldRegion == 1) Color.rgb(120, 150, 190) else Color.rgb(90, 140, 110),
+                        WorldLogic.landmarkName(game.worldRegion, i), Color.rgb(160, 230, 180), seen)
                 }
-                val gGlyph = arrayOf("草", "矿", "皮")
-                val gColor = intArrayOf(Color.rgb(90, 170, 80), Color.rgb(150, 140, 130), Color.rgb(180, 130, 80))
+                val gGlyph = arrayOf("草", "矿", "皮", "精")
+                val gColor = intArrayOf(Color.rgb(90, 170, 80), Color.rgb(150, 140, 130),
+                    Color.rgb(180, 130, 80), Color.rgb(170, 110, 230))
                 for (i in lay.gathers.indices) {
                     if (game.worldGatherMask and (1 shl i) != 0) continue
-                    val k = WorldLogic.gatherKind(i)
+                    val k = WorldLogic.gatherKind(i, game.worldRegion)
                     wobj(lay.gathers[i], gGlyph[k], gColor[k],
                         WorldLogic.GATHER_NAMES[k], Color.rgb(200, 240, 200), false)
+                }
+                // v4.82：界门与野外事件点（已结算事件不画）
+                if (lay.gate >= 0) {
+                    val locked = game.worldRegion == 0 && game.floor < WorldLogic.REGION2_UNLOCK_TIER
+                    wobj(lay.gate, "门", Color.rgb(110, 90, 160),
+                        if (game.worldRegion == 1) "界门·回原野"
+                        else if (locked) "界门（区域等级3解锁）" else "界门·霜烬荒原",
+                        Color.rgb(210, 190, 255), locked)
+                }
+                val evGlyph = arrayOf("商", "遗", "兽")
+                val evColor = intArrayOf(Color.rgb(200, 150, 60), Color.rgb(140, 130, 110), Color.rgb(190, 80, 60))
+                for (i in lay.events.indices) {
+                    if (game.worldEventMask and (1 shl i) != 0) continue
+                    val k = lay.eventKinds.getOrElse(i) { 0 }
+                    wobj(lay.events[i], evGlyph[k], evColor[k],
+                        WorldLogic.EVENT_NAMES[k], Color.rgb(255, 220, 160), false)
                 }
             }
         }
@@ -4469,7 +4489,8 @@ class GameView(context: Context, private val game: Game) : View(context) {
             exitVisited = game.rooms.any { it.type == Game.RT_EXIT && it.visited },
             questShort = questShort, hpFrac = hpFrac, potions = potions,
             challengeActive = game.challengeState == Game.CHALLENGE_STATE_ACTIVE,
-            world = game.isWorld(), worldInCave = game.worldInCave)
+            world = game.isWorld(), worldInCave = game.worldInCave,
+            worldRegion = game.worldRegion, worldTier = game.floor)
         val text = ObjectiveLogic.fitText(rawText, 36)
         val oldAlign = textPaint.textAlign
         textPaint.textAlign = Paint.Align.LEFT

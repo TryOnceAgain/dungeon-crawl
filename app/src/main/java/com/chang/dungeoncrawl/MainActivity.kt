@@ -3041,7 +3041,7 @@ class MainActivity : Activity() {
                 "难度：${Game.DIFF_NAMES[game.difficulty]} · ${when {
                     game.isRush() -> "连战第 ${game.rushRound} 轮（已杀 Boss ${game.rushBosses}）"
                     game.isWorld() && game.worldInCave -> "地窟第 ${game.floor} 层（已通关 ${game.worldCavesCleared} 次）"
-                    game.isWorld() -> "临渊原野 · 区域等级 ${game.floor}（地标 ${Integer.bitCount(game.worldLandmarkMask)}/3 · 采集 ${Integer.bitCount(game.worldGatherMask)}/6）"
+                    game.isWorld() -> "${WorldLogic.REGION_NAMES[game.worldRegion]} · 区域等级 ${game.floor}（地标 ${Integer.bitCount(game.worldLandmarkMask)}/3 · 采集 ${Integer.bitCount(game.worldGatherMask)}/6 · 事件 ${Integer.bitCount(game.worldEventMask)}/3）"
                     else -> "第 ${game.floor} 层${if (game.trialActive) "（试炼）" else ""}${if (game.floorMutation != Game.MUT_NONE) "（变异·${Game.MUT_NAMES[game.floorMutation]}）" else ""}${if (game.floorCurse) "（诅咒）" else ""}"
                 }} · Lv.${game.level}"
             textSize = UiKit.textSmall
@@ -6571,6 +6571,8 @@ class MainActivity : Activity() {
             Game.EV_ELITE_CHOICE -> showEliteChoiceDialog()
             Game.EV_WORLD_CAMP -> showWorldCampDialog()   // v4.79：大地图营地
             Game.EV_WORLD_CAVE -> showWorldCaveDialog()   // v4.79：大地图地窟入口
+            Game.EV_WORLD_EVENT -> showWorldEventDialog() // v4.82：大地图野外事件
+            Game.EV_WORLD_GATE -> showWorldGateDialog()   // v4.82：大地图界门
         }
     }
 
@@ -8258,7 +8260,7 @@ class MainActivity : Activity() {
     /** v3.0：泉水——畅饮回 50% 最大生命 / 汲水得药水 ×2，二选一，选完干涸。 */
     /** v4.79：大地图营地——休息（每区域等级一次）/ 传送已探访地标 / 离开。 */
     private fun showWorldCampDialog() {
-        val talk = NpcTalk("⛺ 原野营地")
+        val talk = NpcTalk(if (game.worldRegion == 1) "⛺ 霜烬营地" else "⛺ 原野营地")
         val opts = ArrayList<Pair<String, () -> Unit>>()
         if (!game.worldCampRested) {
             opts.add("休息（回复 ${WorldLogic.CAMP_HEAL_FRAC * 100}%% 最大生命，本区域限一次）".replace("%%", "%") to {
@@ -8269,7 +8271,7 @@ class MainActivity : Activity() {
         }
         for (i in WorldLogic.LANDMARK_NAMES.indices) {
             if (game.worldLandmarkMask and (1 shl i) != 0) {
-                opts.add("传送到「${WorldLogic.LANDMARK_NAMES[i]}」" to {
+                opts.add("传送到「${WorldLogic.landmarkName(game.worldRegion, i)}」" to {
                     game.resolveWorldTeleport(i)
                     talk.close()
                 })
@@ -8294,6 +8296,69 @@ class MainActivity : Activity() {
                 talk.close()
             },
             "先在原野逛逛" to { talk.close() })
+        talk.show()
+    }
+
+    /** v4.82：大地图界门——一区东侧通往霜烬荒原（区域等级 3 解锁），二区西侧返回。 */
+    private fun showWorldGateDialog() {
+        val talk = NpcTalk("🌀 界门")
+        if (game.worldRegion == 0 && game.floor < WorldLogic.REGION2_UNLOCK_TIER) {
+            talk.node(
+                "界门另一侧是霜烬荒原——霜与烬同路，野怪更强、地标与采集更丰厚。" +
+                    "\n门上的封印要区域等级 ${WorldLogic.REGION2_UNLOCK_TIER} 才能解开（当前 ${game.floor}）：先通关地窟提升区域等级。",
+                "离开" to { talk.close() })
+        } else if (game.worldRegion == 0) {
+            talk.node(
+                "界门另一侧是霜烬荒原：新地标、精华泉与更强的野怪群（血攻约 +12%），" +
+                    "地标金币更丰厚。两区进度各自保留，可随时从西侧界门返回。",
+                "穿过界门" to { game.resolveWorldGate(); talk.close() },
+                "先不去" to { talk.close() })
+        } else {
+            talk.node(
+                "界门另一侧是临渊原野。霜烬荒原的进度会保留，回来时接着探索。",
+                "返回临渊原野" to { game.resolveWorldGate(); talk.close() },
+                "留在霜烬荒原" to { talk.close() })
+        }
+        talk.show()
+    }
+
+    /** v4.82：大地图野外事件——商队买补给 / 遗迹探宝 / 兽潮迎战，均可离开不结算。 */
+    private fun showWorldEventDialog() {
+        val lay = game.worldLayout
+        val idx = game.worldEventIdx
+        val kind = lay?.eventKinds?.getOrElse(idx) { WorldLogic.EVK_CARAVAN } ?: WorldLogic.EVK_CARAVAN
+        val talk = NpcTalk(when (kind) {
+            WorldLogic.EVK_CARAVAN -> "🐫 商队营地"
+            WorldLogic.EVK_RUIN -> "🏛 古代遗迹"
+            else -> "🐺 兽潮踪迹"
+        })
+        when (kind) {
+            WorldLogic.EVK_CARAVAN -> {
+                val cost = WorldLogic.caravanCost(game.floor)
+                talk.node(
+                    "行商的驼队在路边歇脚。「补给包 $cost 金币：药水 ×1、药草 ×${WorldLogic.CARAVAN_HERB}，童叟无欺。」（现有金币 ${game.gold}）",
+                    "买补给包（$cost 金币）" to {
+                        val r = game.resolveWorldEvent(true)
+                        talk.node(if (r == 1) "商人把补给包递给你，驼队继续赶路了。"
+                            else "金币不够，商人摇摇头收起了补给包。",
+                            "离开" to { talk.close() })
+                    },
+                    "先不买" to { game.resolveWorldEvent(false); talk.close() })
+            }
+            WorldLogic.EVK_RUIN -> talk.node(
+                "残破的石门半掩着，里面隐约有金光——也可能藏着前人布下的机关。深入探宝，成败在此一举。",
+                "深入探宝" to {
+                    val r = game.resolveWorldEvent(true)
+                    talk.node(if (r == 2) "宝箱里是前人留下的金币，机关早已锈死。"
+                        else "落石机关被触发，你狼狈地退了出来。",
+                        "离开" to { talk.close() })
+                },
+                "绕开遗迹" to { game.resolveWorldEvent(false); talk.close() })
+            else -> talk.node(
+                "地面满是新鲜兽爪印，远处传来低吼。迎战兽潮可领预付悬赏 ${WorldLogic.beastBounty(game.floor)} 金币，但野兽会立刻扑上来。",
+                "迎战兽潮" to { game.resolveWorldEvent(true); talk.close() },
+                "避开兽潮" to { game.resolveWorldEvent(false); talk.close() })
+        }
         talk.show()
     }
 

@@ -1026,6 +1026,8 @@ class Game(seed: Long = System.nanoTime()) {
         const val EV_NPC_STORYTELLER = 25 // v4.63：说书人陆九章（NPC 房第五位，同管线）
         const val EV_WORLD_CAMP = 26      // v4.79：大地图营地（休息/传送地标，走 NpcTalk 管线）
         const val EV_WORLD_CAVE = 27      // v4.79：大地图地窟入口（进地牢层，通关楼梯返回原野）
+        const val EV_WORLD_EVENT = 28     // v4.82：大地图野外事件（商队/遗迹/兽潮）
+        const val EV_WORLD_GATE = 29      // v4.82：大地图界门（一区↔二区霜烬荒原）
 
         // ---- v3.0：事件房 ----
         const val EVK_NONE = -1
@@ -3454,9 +3456,18 @@ class Game(seed: Long = System.nanoTime()) {
     var worldGatherMask = 0                // 本 tier 已采集掩码（bit=采集点下标，换 tier 清零）
     var worldCampRested = false            // 本 tier 营地休息已用（换 tier 清零）
     var worldCavesCleared = 0              // 整局地窟通关次数（纪录/结算展示）
+    // v4.82：第二区+野外事件状态（入 parts[51] 尾加字段，旧 5 字段档缺省全零）
+    var worldRegion = 0                    // 当前区域 0=临渊原野 1=霜烬荒原
+    var worldEventMask = 0                 // 本 tier 当前区已结算事件掩码（换 tier 清零）
+    var worldAltLandmarkMask = 0           // 另一区地标掩码（切区时与当前互换）
+    var worldAltGatherMask = 0             // 另一区采集掩码
+    var worldAltEventMask = 0              // 另一区事件掩码
+    var worldEventIdx = -1                 // 待结算事件下标（瞬时，不入档）
     var worldLayout: WorldLogic.Layout? = null  // 当前原野布局（确定性重算，不入存档）
     private var worldCampAway = true
     private var worldCaveAway = true
+    private var worldGateAway = true
+    private var worldEventAway = true
     // ---- v3.3：新周目（本局周目数，入存档 v14 尾部 parts[26]；非主线局恒 0） ----
     var ngLevel = 0
     /**
@@ -4695,7 +4706,10 @@ class Game(seed: Long = System.nanoTime()) {
         // v4.79：大地图状态整局重置（原野/地标/采集/营地/地窟计数全归零）
         worldInCave = false; worldLandmarkMask = 0; worldGatherMask = 0
         worldCampRested = false; worldCavesCleared = 0; worldLayout = null
+        worldRegion = 0; worldEventMask = 0; worldEventIdx = -1
+        worldAltLandmarkMask = 0; worldAltGatherMask = 0; worldAltEventMask = 0
         worldCampAway = true; worldCaveAway = true
+        worldGateAway = true; worldEventAway = true
         bonusShards = 0 // v4.14：献祭残响加发整局重置
         gachaPity = 0; gachaPulls = 0; mercCrossed = false // v4.70：扭蛋保底整局重置；v4.71 佣兵跨层标记同重置
         dismissMerc() // v4.70：雇佣兵不跨局
@@ -4712,7 +4726,7 @@ class Game(seed: Long = System.nanoTime()) {
         } else if (isWorld()) {
             // v4.79：大地图开局——落在原野营地旁，不走地牢层生成
             generateWorldMap()
-            say("大地图探索：临渊原野。采集材料、探访地标，北边的地窟通向更深处。")
+            say("大地图探索：临渊原野。采集材料、探访地标与野外事件，北边的地窟通向更深处；区域等级 3 后东侧界门通往霜烬荒原。")
         } else {
             generateFloor()
             say(StoryText.FLOOR_LINES[0])
@@ -5079,14 +5093,16 @@ class Game(seed: Long = System.nanoTime()) {
             rooms.add(room)
         }
         for (yy in 1 until H - 1) for (xx in 1 until W - 1) setTile(xx, yy, T_FLOOR)
-        val lay = WorldLogic.layout(runSeed, floor)
+        val lay = WorldLogic.layout(runSeed, floor, worldRegion)
         worldLayout = lay
         for (o in lay.obstacles) setTile(o % W, o / W, T_PILLAR)
         fx = lay.spawn % W + 0.5f; fy = lay.spawn / W + 0.5f
         stairsX = -1; stairsY = -1
         worldCampAway = true; worldCaveAway = true
+        worldGateAway = true; worldEventAway = true; worldEventIdx = -1
         for ((type, c, elite) in lay.monsters) {
             val m = makeMonster(type, c % W + 0.5f, c / W + 0.5f, elite)
+            if (worldRegion == 1) scaleRegion2Monster(m)
             m.roomCell = (c / W / CH).coerceIn(0, 2) * 3 + (c % W / CW).coerceIn(0, 2)
             monsters.add(m)
         }
@@ -5113,10 +5129,12 @@ class Game(seed: Long = System.nanoTime()) {
         say("地窟通关！带着战利品回到原野（金币 +$g），野外变得更危险了。")
         floor++
         worldLandmarkMask = 0; worldGatherMask = 0; worldCampRested = false
+        worldEventMask = 0
+        worldAltLandmarkMask = 0; worldAltGatherMask = 0; worldAltEventMask = 0
         generateWorldMap()
         floorChanged = true
         sfx("door")
-        say("临渊原野 · 区域等级 $floor：地标与采集已刷新，地窟入口在北边。")
+        say("${WorldLogic.REGION_NAMES[worldRegion]} · 区域等级 $floor：地标、采集与野外事件已刷新，地窟入口在北边。")
     }
 
     /** 营地休息：回复 25% 最大生命，每 tier 一次。返回实际回复，-1=不可用。 */
@@ -5143,9 +5161,112 @@ class Game(seed: Long = System.nanoTime()) {
             fx = c % W + 0.5f; fy = c / W + 0.5f
         }
         worldCampAway = true; worldCaveAway = true
+        worldGateAway = true; worldEventAway = true
         sfx("door")
-        say("营地传送阵亮起——你来到${WorldLogic.LANDMARK_NAMES[landmarkIdx]}旁。")
+        say("营地传送阵亮起——你来到${WorldLogic.landmarkName(worldRegion, landmarkIdx)}旁。")
         return true
+    }
+
+    /** v4.82：第二区野怪缩放（血/攻/经验/金币 ×1.12，披露见 WorldLogic）。 */
+    private fun scaleRegion2Monster(m: Monster) {
+        m.maxHp = (m.maxHp * WorldLogic.REGION2_STAT_MUL).roundToInt().coerceAtLeast(1)
+        m.hp = m.maxHp
+        m.atk = (m.atk * WorldLogic.REGION2_STAT_MUL).roundToInt().coerceAtLeast(1)
+        m.xp = (m.xp * WorldLogic.REGION2_STAT_MUL).roundToInt()
+        m.gold = (m.gold * WorldLogic.REGION2_STAT_MUL).roundToInt()
+    }
+
+    /** v4.82：界门通行——一区→二区须区域等级≥3，返回一区恒可；切区互换两区掩码。 */
+    fun resolveWorldGate(): Boolean {
+        if (pendingEvent != EV_WORLD_GATE || !isWorld() || worldInCave) return false
+        if (worldRegion == 0 && floor < WorldLogic.REGION2_UNLOCK_TIER) return false
+        pendingEvent = EV_NONE; paused = false
+        val lm = worldLandmarkMask; worldLandmarkMask = worldAltLandmarkMask; worldAltLandmarkMask = lm
+        val gm = worldGatherMask; worldGatherMask = worldAltGatherMask; worldAltGatherMask = gm
+        val em = worldEventMask; worldEventMask = worldAltEventMask; worldAltEventMask = em
+        worldRegion = 1 - worldRegion
+        generateWorldMap()
+        // 落点：新区域界门旁（generateWorldMap 已把玩家放出生点，此处改放界门侧）
+        val lay = worldLayout
+        if (lay != null && lay.gate >= 0) {
+            fx = lay.gate % W + 0.5f; fy = lay.gate / W + 1.5f
+            if (tile(fx.toInt(), fy.toInt()) == T_PILLAR || tile(fx.toInt(), fy.toInt()) == T_WALL ||
+                monsters.any { hypot(it.fx - fx, it.fy - fy) < 0.9f }) {
+                fx = lay.gate % W + 0.5f; fy = lay.gate / W + 0.5f
+            }
+        }
+        worldGateAway = true
+        floorChanged = true
+        sfx("door")
+        say("穿过界门——${WorldLogic.REGION_NAMES[worldRegion]} · 区域等级 $floor。" +
+            if (worldRegion == 1) "霜与烬同路，野怪更强，地标与采集也更丰厚。" else "回到临渊原野。")
+        return true
+    }
+
+    /**
+     * v4.82：野外事件结算（accept=false 只离开不结算、不标记）。
+     * 返回码：0=未结算/离开，1=商队成交，-1=金币不足，2=遗迹得宝，
+     * 3=遗迹机关，4=兽潮迎战。结算后事件掩码标记，本 tier 本区不重演。
+     */
+    fun resolveWorldEvent(accept: Boolean): Int {
+        val lay = worldLayout ?: return 0
+        if (pendingEvent != EV_WORLD_EVENT || !isWorld() || worldInCave) return 0
+        val idx = worldEventIdx
+        if (idx !in 0 until WorldLogic.EVENT_COUNT) return 0
+        if (worldEventMask and (1 shl idx) != 0) return 0
+        if (!accept) { worldEventAway = true; return 0 }
+        val kind = lay.eventKinds.getOrElse(idx) { WorldLogic.EVK_CARAVAN }
+        when (kind) {
+            WorldLogic.EVK_CARAVAN -> {
+                val cost = WorldLogic.caravanCost(floor)
+                if (gold < cost) { say("商队补给要 $cost 金币，你的金币不够。"); return -1 }
+                gold -= cost
+                if (potions < potionCap()) potions++ else addGold(15)
+                worldEventMask = worldEventMask or (1 shl idx)
+                say("商队补给成交：药水 ×1、药草 ×${WorldLogic.CARAVAN_HERB}（花 $cost 金币）。")
+                gainHerb(WorldLogic.CARAVAN_HERB, "商队补给")
+                sfx("chest")
+                return 1
+            }
+            WorldLogic.EVK_RUIN -> {
+                worldEventMask = worldEventMask or (1 shl idx)
+                if (WorldLogic.ruinSuccess(runSeed, floor, worldRegion, idx)) {
+                    val g = addGold(WorldLogic.ruinGold(floor))
+                    say("古代遗迹深处藏着前人的宝箱——金币 +$g！")
+                    sfx("chest")
+                    spawnParticle(fx, fy, 0xFFF5C542.toInt(), 14, 2.6f)
+                    return 2
+                }
+                val dmg = (maxHp * WorldLogic.RUIN_TRAP_FRAC).roundToInt().coerceAtLeast(1)
+                hp = max(1, hp - dmg)
+                say("遗迹机关触发！落石擦过肩头，损失 $dmg 点生命（机关已耗尽）。")
+                sfx("hurt")
+                spawnParticle(fx, fy, 0xFFFF6B5E.toInt(), 12, 2.4f)
+                return 3
+            }
+            else -> { // 兽潮迎战：先刷怪、确有怪才付悬赏并标记（审查 P2 防 0 刷白嫖）
+                val c = lay.events[idx]
+                val types = if (worldRegion == 1)
+                    intArrayOf(M_ORC, M_OGRE, M_DEMON) else intArrayOf(M_GOBLIN, M_ORC, M_CHARGER)
+                var spawned = 0
+                for (k in 0 until WorldLogic.BEAST_COUNT) {
+                    val mx = (c % W + (k - 1) * 2).coerceIn(1, W - 2)
+                    val my = (c / W + if (k == 1) -2 else 1).coerceIn(1, H - 2)
+                    if (tile(mx, my) == T_PILLAR || tile(mx, my) == T_WALL) continue
+                    val m = makeMonster(types[k % types.size], mx + 0.5f, my + 0.5f,
+                        floor >= 2 && k == 0)
+                    if (worldRegion == 1) scaleRegion2Monster(m)
+                    m.roomCell = (my / CH).coerceIn(0, 2) * 3 + (mx / CW).coerceIn(0, 2)
+                    monsters.add(m); spawned++
+                }
+                if (spawned == 0) { say("兽潮踪迹已散，野兽没有现身。"); return 0 }
+                worldEventMask = worldEventMask or (1 shl idx)
+                val g = addGold(WorldLogic.beastBounty(floor))
+                say("兽潮逼近！迎战悬赏预付金币 +$g——$spawned 只野兽扑了过来！")
+                sfx("boss")
+                return 4
+            }
+        }
     }
 
     private fun generateRushArena() {
@@ -10743,7 +10864,7 @@ class Game(seed: Long = System.nanoTime()) {
         // v4.79：大地图物件（仅原野）——采集/地标走近自动结算，营地/地窟走对话框
         if (isWorld() && !worldInCave) {
             // 审查 P1-4：布局不变量收口——任何旁路回到原野时惰性重算，不静默失功能
-            if (worldLayout == null) worldLayout = WorldLogic.layout(runSeed, floor)
+            if (worldLayout == null) worldLayout = WorldLogic.layout(runSeed, floor, worldRegion)
             val lay = worldLayout
             if (lay != null) {
                 for (i in lay.gathers.indices) {
@@ -10751,10 +10872,11 @@ class Game(seed: Long = System.nanoTime()) {
                     val c = lay.gathers[i]
                     if (hypot(c % W + 0.5f - fx, c / W + 0.5f - fy) < 0.9f) {
                         worldGatherMask = worldGatherMask or (1 shl i)
-                        val n = WorldLogic.gatherYield(floor)
-                        when (WorldLogic.gatherKind(i)) {
+                        val n = WorldLogic.gatherYield(floor, i, worldRegion)
+                        when (WorldLogic.gatherKind(i, worldRegion)) {
                             0 -> gainHerb(n, "采集·药草丛")
                             1 -> gainOre(n, "采集·铁矿脉")
+                            3 -> gainEssence(n, "采集·精华泉")
                             else -> gainLeather(n, "采集·兽皮架")
                         }
                         sfx("chest")
@@ -10766,8 +10888,8 @@ class Game(seed: Long = System.nanoTime()) {
                     val c = lay.landmarks[i]
                     if (hypot(c % W + 0.5f - fx, c / W + 0.5f - fy) < INTERACT_RANGE) {
                         worldLandmarkMask = worldLandmarkMask or (1 shl i)
-                        val g = addGold(WorldLogic.landmarkGold(floor))
-                        say("探访地标「${WorldLogic.LANDMARK_NAMES[i]}」：${WorldLogic.LANDMARK_LORE[i]}（金币 +$g，营地可传送至此）")
+                        val g = addGold(WorldLogic.landmarkGold(floor, worldRegion))
+                        say("探访地标「${WorldLogic.landmarkName(worldRegion, i)}」：${WorldLogic.landmarkLore(worldRegion, i)}（金币 +$g，营地可传送至此）")
                         sfx("chest")
                         spawnParticle(c % W + 0.5f, c / W + 0.5f, 0xFFF5C542.toInt(), 14, 2.6f)
                         fireEventUse()
@@ -10786,6 +10908,29 @@ class Game(seed: Long = System.nanoTime()) {
                     if (worldCaveAway && caveD < INTERACT_RANGE) {
                         worldCaveAway = false
                         pendingEvent = EV_WORLD_CAVE; paused = true
+                        return
+                    }
+                    // v4.82：界门与野外事件（走对话框，离开后须走远再靠近才重弹）
+                    if (lay.gate >= 0) {
+                        val gateD = hypot(lay.gate % W + 0.5f - fx, lay.gate / W + 0.5f - fy)
+                        if (gateD > 1.6f) worldGateAway = true
+                        if (worldGateAway && gateD < INTERACT_RANGE) {
+                            worldGateAway = false
+                            pendingEvent = EV_WORLD_GATE; paused = true
+                            return
+                        }
+                    }
+                    var nearEvent = -1
+                    for (i in lay.events.indices) {
+                        if (worldEventMask and (1 shl i) != 0) continue
+                        val c = lay.events[i]
+                        if (hypot(c % W + 0.5f - fx, c / W + 0.5f - fy) < INTERACT_RANGE) { nearEvent = i; break }
+                    }
+                    if (nearEvent < 0) worldEventAway = true
+                    if (worldEventAway && nearEvent >= 0) {
+                        worldEventAway = false
+                        worldEventIdx = nearEvent
+                        pendingEvent = EV_WORLD_EVENT; paused = true
                         return
                     }
                 }
@@ -13436,8 +13581,14 @@ return "$name 已离队。"
         // v4.79：尾部大地图段（parts[51]：在地窟,地标掩码,采集掩码,营地已休,地窟通关数）
         // ——存档版本不升（仍 v14）：51 段旧档无此段，deserialize 缺省全零（零迁移）；
         // 原野物件位置不入档，读档按 WorldLogic 确定性布局重算。
-        sb.append(';').append("${if (worldInCave) 1 else 0},$worldLandmarkMask,$worldGatherMask," +
-            "${if (worldCampRested) 1 else 0},$worldCavesCleared")
+        // v4.82 审查 P1：字段1/2 恒写一区掩码镜像——旧版读新档只认前5字段，
+        // 降级时落回一区且一区进度正确、不错位刷地标（二区进度降级丢失，披露）。
+        val mirrorLm = if (worldRegion == 0) worldLandmarkMask else worldAltLandmarkMask
+        val mirrorGather = if (worldRegion == 0) worldGatherMask else worldAltGatherMask
+        sb.append(';').append("${if (worldInCave) 1 else 0},$mirrorLm,$mirrorGather," +
+            "${if (worldCampRested) 1 else 0},$worldCavesCleared," +
+            // v4.82 尾加：区域,事件掩码,另一区地标/采集/事件掩码（旧 5 字段档缺省全零）
+            "$worldRegion,$worldEventMask,$worldAltLandmarkMask,$worldAltGatherMask,$worldAltEventMask")
         // v4.80：尾部专属机制段（parts[52]：命中计数）——52 段旧档缺省 0 零迁移；
         // 主副武器本体仍在玩家段/parts[37]，副槽旧档缺省空槽口径不变。
         sb.append(';').append(sigHitCount.toString())
@@ -13692,6 +13843,8 @@ return "$name 已离队。"
             // 非零世界量 = 自相矛盾判损坏（同远征段口径）。
             var nWorldInCave = false; var nWorldLandmarkMask = 0; var nWorldGatherMask = 0
             var nWorldCampRested = false; var nWorldCaves = 0
+            var nWorldRegion = 0; var nWorldEventMask = 0
+            var nWorldAltLm = 0; var nWorldAltGather = 0; var nWorldAltEvent = 0
             if (parts[0] == "v14" && parts.size > 51 && parts[51].isNotEmpty()) {
                 val wf = parts[51].split(",")
                 if (wf.size < 5) bad()
@@ -13702,9 +13855,25 @@ return "$name 已离队。"
                 val wr = wf[3].toInt(); if (wr !in 0..1) bad()
                 nWorldCampRested = wr == 1
                 nWorldCaves = wf[4].toInt(); if (nWorldCaves !in 0..9999) bad()
+                // v4.82 尾加字段（旧 5 字段档缺省全零）；越界/二区 tier 未达解锁判损坏
+                if (wf.size == 10) {
+                    nWorldRegion = wf[5].toInt(); if (nWorldRegion !in 0..1) bad()
+                    nWorldEventMask = wf[6].toInt(); if (nWorldEventMask !in 0..7) bad()
+                    nWorldAltLm = wf[7].toInt(); if (nWorldAltLm !in 0..7) bad()
+                    nWorldAltGather = wf[8].toInt(); if (nWorldAltGather !in 0..63) bad()
+                    nWorldAltEvent = wf[9].toInt(); if (nWorldAltEvent !in 0..7) bad()
+                    // 字段1/2 是一区镜像：人在二区时当前掩码在 alt 字段、镜像即另一区
+                    if (nWorldRegion == 1) {
+                        val curLm = nWorldAltLm; val curGather = nWorldAltGather
+                        nWorldAltLm = nWorldLandmarkMask; nWorldAltGather = nWorldGatherMask
+                        nWorldLandmarkMask = curLm; nWorldGatherMask = curGather
+                    }
+                } else if (wf.size != 5) bad()
                 if (nMode != MODE_WORLD &&
                     (nWorldInCave || nWorldLandmarkMask != 0 || nWorldGatherMask != 0 ||
-                        nWorldCampRested || nWorldCaves != 0)) bad()
+                        nWorldCampRested || nWorldCaves != 0 || nWorldRegion != 0 ||
+                        nWorldEventMask != 0 || nWorldAltLm != 0 || nWorldAltGather != 0 ||
+                        nWorldAltEvent != 0)) bad()
             }
             // v4.80：专属机制段（parts[52]）——旧档缺省 0；越界（负数或 ≥触发间隔
             // 上限 6）判损坏（计数触发即归零，合法值恒 0..5）。
@@ -13752,6 +13921,8 @@ return "$name 已离队。"
             val nFloor = parts[1].toInt()
             // 主线档层数 1..MAX_FLOOR；无尽/远征档只设宽松卫生上限（防损坏数据造出天文层数），无玩法上限
             if (if (nMode == MODE_ENDLESS || nMode == MODE_ABYSS || nMode == MODE_WORLD) nFloor !in 1..9999 else nFloor !in 1..MAX_FLOOR) bad()
+            // v4.82：二区只能经 tier≥3 界门进入、tier 只升不降——低 tier 二区档自相矛盾
+            if (nWorldRegion == 1 && nFloor < WorldLogic.REGION2_UNLOCK_TIER) bad()
             floor = nFloor
             // v1.8.2：难度段（v6/v7 尾部 parts[15]）须在解析怪物（parts[7]）之前定下来；
             // v4/v5 旧档无此段 → 默认普通。越界判损坏（与 P2 两段式校验一致）。
@@ -14510,9 +14681,13 @@ return "$name 已离队。"
             worldInCave = nWorldInCave; worldLandmarkMask = nWorldLandmarkMask
             worldGatherMask = nWorldGatherMask; worldCampRested = nWorldCampRested
             worldCavesCleared = nWorldCaves
+            worldRegion = nWorldRegion; worldEventMask = nWorldEventMask
+            worldAltLandmarkMask = nWorldAltLm; worldAltGatherMask = nWorldAltGather
+            worldAltEventMask = nWorldAltEvent; worldEventIdx = -1
             worldLayout = if (mode == MODE_WORLD && !worldInCave)
-                WorldLogic.layout(runSeed, floor) else null
+                WorldLogic.layout(runSeed, floor, worldRegion) else null
             worldCampAway = true; worldCaveAway = true
+            worldGateAway = true; worldEventAway = true
             expLastChoiceFloor = nExpLastChoice; expWithdrawn = nExpWithdrawn
             floorRevealed = nFloorRevealed
             impReX = nImpReX; impReY = nImpReY; impReCell = nImpReCell
@@ -15847,12 +16022,16 @@ object ObjectiveLogic {
         rush: Boolean, bossFloor: Boolean, roomType: Int, roomCleared: Boolean,
         visited: Int, total: Int, exitVisited: Boolean, questShort: String,
         hpFrac: Float, potions: Int, challengeActive: Boolean,
-        world: Boolean = false, worldInCave: Boolean = false   // v4.79：大地图目标文案
+        world: Boolean = false, worldInCave: Boolean = false,   // v4.79：大地图目标文案
+        worldRegion: Int = 0, worldTier: Int = 1                 // v4.82：区域/界门提示
     ): String {
         val main = when {
             challengeActive -> "限时清房！"
             rush -> "击败本轮 Boss"
-            world && !worldInCave -> "采集探访地标，北边地窟通关升区域"
+            world && !worldInCave && worldRegion == 1 -> "霜烬荒原：探访地标与事件，西侧界门返回原野"
+            world && !worldInCave && worldTier >= WorldLogic.REGION2_UNLOCK_TIER ->
+                "采集探访地标与事件，东侧界门通往霜烬荒原"
+            world && !worldInCave -> "采集探访地标与事件，北边地窟通关升区域"
             world && roomType == Game.RT_EXIT && roomCleared -> "踩楼梯返回原野"
             (roomType == Game.RT_COMBAT || roomType == Game.RT_ELITE) && !roomCleared ->
                 "清掉本房怪，门才会开"
