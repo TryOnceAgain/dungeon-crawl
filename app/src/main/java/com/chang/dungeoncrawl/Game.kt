@@ -4068,8 +4068,13 @@ class Game(seed: Long = System.nanoTime()) {
     var attackHeld = false
     var attackBufferT = 0f   // v4.36 评审团：攻击预输入缓冲（点按松手后保留 120ms，翻滚中点按不被吞）
     fun attackActive(): Boolean = attackHeld || attackBufferT > 0f
-    private var rollQueued = false
-    fun queueRoll() { rollQueued = true }
+    // v4.78 输入缓冲：翻滚/技能/快切在 CD 尾段提前按键保留短窗，就绪即执行，
+    // 窗口过期照常失效（旧版翻滚排队下一帧即被消费丢弃、技能/快切 CD 中按键全吞）
+    private var rollBufferT = 0f
+    private var skillBufferT = 0f
+    private var swapBufferT = 0f
+    var counterT = 0f   // v4.78 完美闪避反击窗剩余秒（瞬时量不入档，读档清零）
+    fun queueRoll() { rollBufferT = PlayLogic.ROLL_BUFFER_S }
 
     // ---- 本层状态 ----
     var floor = 1
@@ -4394,6 +4399,7 @@ class Game(seed: Long = System.nanoTime()) {
     var maxCombo = 0                 // v4.2：本局最高连击（与高光计数同口径：不入档、读档重置）
     var perfectDodges = 0            // v4.58：本局完美闪避次数（瞬时量不入档、读档重置，与maxCombo同口径）
     var perfectDodgeThisRoll = false // v4.58：本滚已触发完美闪避（每滚至多一次，翻滚起手重置，防接触连tick刷取）
+    var comboMilestoneMask = 0       // v4.78：连击里程碑已付掩码（衰减重爬不重复发，瞬时量不入档）
     var runStartMs = 0L              // 本局起始墙钟（newRun 定格；读档续玩在 deserialize 落定时重新定格）
     /** 本局已用时（毫秒）：墙钟差，暂停不扣除——结算页「本局用时」的口径就是真实流逝时间。 */
     fun runElapsedMs(nowMs: Long = System.currentTimeMillis()): Long =
@@ -4580,6 +4586,8 @@ class Game(seed: Long = System.nanoTime()) {
         eliteKills = 0; bossKills = 0; chestsOpened = 0; potionsDrunk = 0; eventsUsed = 0
         combo = 0; comboT = 0f; maxCombo = 0   // v4.2：连击与高光计数同口径重置
         perfectDodges = 0; perfectDodgeThisRoll = false   // v4.58：完美闪避同口径重置
+        comboMilestoneMask = 0; counterT = 0f   // v4.78 瞬时量同口径重置
+        rollBufferT = 0f; skillBufferT = 0f; swapBufferT = 0f
         elapsedBaseSec = 0; elapsedKnown = true   // v4.64：新局计时从零且完整
         supplyRun = false   // v4.64：补给标记随局走（MainActivity 发放后置位入档）
         runStartMs = System.currentTimeMillis()
@@ -4662,6 +4670,14 @@ class Game(seed: Long = System.nanoTime()) {
                 idx = i
             }
             picks.add(work.removeAt(idx).first)
+        }
+        // v4.78 流派保底：已持 ≥2 天赋且三张全与已持流派(0..2)无关时，末位换剩余池中
+        // 首张已持流派卡（不额外掷随机数、生成/战斗流序列不变；专属流派3不算保底目标）
+        val ownedMainTrees = ownedTrees.filter { it in 0..2 }.toSet()
+        if (picks.size == 3 && PlayLogic.draftNeedsPity(talents.size,
+                picks.map { TALENT_TREE[it] }, ownedMainTrees)) {
+            val cand = work.firstOrNull { TALENT_TREE[it.first] in ownedMainTrees }
+            if (cand != null) picks[2] = cand.first
         }
         return picks
     }
@@ -5582,7 +5598,7 @@ class Game(seed: Long = System.nanoTime()) {
         // 切层后短暂无敌 + 清除残留战斗状态
         invulnT = max(invulnT, 0.6f)
         rollT = 0f; rollCdT = 0f; fireCd = 0f; swingCd = 0f
-        joyX = 0f; joyY = 0f; attackHeld = false; rollQueued = false
+        joyX = 0f; joyY = 0f; attackHeld = false; rollBufferT = 0f; skillBufferT = 0f; swapBufferT = 0f; counterT = 0f   // v4.78 缓冲/反击窗换层清零
         pendingEvent = EV_NONE; eventWeapons = null; eventItem = null
         return true
     }
@@ -6658,7 +6674,20 @@ class Game(seed: Long = System.nanoTime()) {
         if (stairsHintT > 0) stairsHintT -= dt
         if (skillCdT > 0) skillCdT -= dt
         if (shieldT > 0) shieldT -= dt
-        if (comboT > 0f) { comboT -= dt; if (comboT <= 0f) { comboT = 0f; combo = 0 } }   // v4.2：连击窗口耗尽清零（局内时间，暂停不计）
+        // v4.78 连击衰减：窗口耗尽 ≥10 连减半+半窗续命逐级衰减，<10 清零（旧断崖口径）
+        if (comboT > 0f) { comboT -= dt; if (comboT <= 0f) {
+            combo = PlayLogic.comboAfterExpiry(combo)
+            comboT = if (combo > 0) PlayLogic.COMBO_DECAY_WINDOW else 0f
+        } }
+        if (counterT > 0f) counterT -= dt   // v4.78 反击窗（局内时间）
+        // v4.78 输入缓冲递减与就绪执行（技能/快切；翻滚在 handleRollAndMove 内消费）
+        rollBufferT = PlayLogic.tickBuffer(rollBufferT, dt)
+        skillBufferT = PlayLogic.tickBuffer(skillBufferT, dt)
+        swapBufferT = PlayLogic.tickBuffer(swapBufferT, dt)
+        if (PlayLogic.shouldFire(skillBufferT, skillCdT <= 0f && pendingEvent == EV_NONE)) { skillBufferT = 0f; useSkill() }   // v4.78 审查P1：弹窗期间不串触发，与快切同口径
+        if (PlayLogic.shouldFire(swapBufferT, swapCdT <= 0f && subWeapon != null && pendingEvent == EV_NONE)) {
+            swapBufferT = 0f; swapWeapons()
+        }
         if (rageT > 0) rageT = max(0f, rageT - dt)   // v3.15：狂暴药剂计时（钳零；局内时间，暂停不计——update 在 paused 时已整体返回）
         if (burstT > 0) burstT -= dt
         if (contactTickT > 0) contactTickT -= dt
@@ -6959,7 +6988,8 @@ class Game(seed: Long = System.nanoTime()) {
     // ================= 主动技能 =================
 
     fun useSkill() {
-        if (state != STATE_PLAYING || paused || skillCdT > 0f) return
+        if (state != STATE_PLAYING || paused) return
+        if (skillCdT > 0f) { skillBufferT = PlayLogic.SKILL_BUFFER_S; return }   // v4.78 缓冲
         // v4.28：技能释放光圈（脚下扩散环，颜色随角色；前摇蓄势感+后摇收尾）
         skillCastT = SKILL_CAST_TIME
         skillCastColor = when (character) {
@@ -7276,9 +7306,9 @@ class Game(seed: Long = System.nanoTime()) {
                                  // 残影试炼守卫在 cleared 房内，锁门/清房判定天然不触发（旧口径不变）
 
     private fun handleRollAndMove(dt: Float) {
-        if (rollQueued) {
-            rollQueued = false
-            if (rollCdT <= 0f && rollT <= 0f) {
+        if (rollBufferT > 0f) {
+            if (rollCdT <= 0f && rollT <= 0f && pendingEvent == EV_NONE) {   // v4.78 审查P1：弹窗期间缓冲翻滚不串触发，过期失效
+                rollBufferT = 0f   // v4.78 就绪执行才消费，未就绪保留至缓冲过期
                 val jm = hypot(joyX, joyY)
                 if (jm > 0.25f) { rollDx = joyX / jm; rollDy = joyY / jm }
                 else { rollDx = cos(faceAngle); rollDy = sin(faceAngle) }
@@ -7922,8 +7952,14 @@ class Game(seed: Long = System.nanoTime()) {
         // 脱节（小伤相对浮动大、大伤无浮动）；新 ±5% 前置乘区后、扣防前，
         // +1 保留旧均值补偿（评审团 4/5 定案：不保均值则小伤均值 -16.7% 超帽）。
         // 仍 combatRnd 1 次/击，不碰 genRnd 生成流。公式收口 BalanceLogic 纯函数。
+        // v4.78 反击窗：首个武器直击 ×1.10 并消费（衍生/技能不吃不消费，单项≤15%披露）
+        val counterMul = if (PlayLogic.counterApplies(counterT, fromTalent, src)) {
+            counterT = 0f
+            floaters.add(FloatText(m.fx, m.fy - m.radius - 0.85f, 0.8f, "反击！", 0xFF9FD8FF.toInt(), true))
+            PlayLogic.COUNTER_DMG_MUL
+        } else 1f
         var dmg = BalanceLogic.damageAfterFloat(
-            rawDmg * slayerMul * bossHunterMul * firstStrikeMul * iceBMul, m.def, rnd.nextFloat())
+            rawDmg * slayerMul * bossHunterMul * firstStrikeMul * iceBMul * counterMul, m.def, rnd.nextFloat())
         // 盾卫：正面命中只吃 30%（来袭方向与怪朝向相对即正面）；绕后/侧面全额
         if (m.type == M_SHIELD && angleDiff(fromAngle, m.faceAngle + Math.PI.toFloat()) <= 1.0f) {
             dmg = max(1, (dmg * 0.3f).toInt())
@@ -8419,7 +8455,9 @@ class Game(seed: Long = System.nanoTime()) {
         // 已 return、不计）。每次击杀刷新窗口，里程碑飘字在玩家头顶。
         combo++; comboT = COMBO_WINDOW
         if (combo > maxCombo) maxCombo = combo
-        if (combo in COMBO_MILESTONES) {
+        val msIdx = COMBO_MILESTONES.indexOf(combo)
+        if (msIdx >= 0 && !PlayLogic.milestonePaid(comboMilestoneMask, msIdx)) {
+            comboMilestoneMask = PlayLogic.markMilestonePaid(comboMilestoneMask, msIdx)   // v4.78 衰减重爬不重复发
             val energyBefore = energy
             energy = min(MAX_ENERGY, energy + 6f)   // v4.38 玩法: 连击里程碑回6能量, 纯反馈转微续航
             // v4.59：满能量/部分封顶报实际到账，不误报 +6（同 v4.58 完美闪避口径）
@@ -8834,6 +8872,7 @@ class Game(seed: Long = System.nanoTime()) {
             if (rawAtk > 0 && attacker != null && !perfectDodgeThisRoll) {
                 perfectDodgeThisRoll = true
                 perfectDodges++
+                counterT = PlayLogic.COUNTER_WINDOW_S   // v4.78 开反击窗：1.5s 内首个武器直击 +10%
                 val before = energy
                 energy = min(MAX_ENERGY, energy + PERFECT_DODGE_ENERGY)
                 if (feelFxOn) {
@@ -10840,7 +10879,7 @@ class Game(seed: Long = System.nanoTime()) {
     fun swapWeapons(): Boolean {
         val sub = subWeapon ?: return false
         if (state != STATE_PLAYING || paused || pendingEvent != EV_NONE) return false
-        if (swapCdT > 0f) return false
+        if (swapCdT > 0f) { swapBufferT = PlayLogic.SWAP_BUFFER_S; return false }   // v4.78 缓冲
         subWeapon = weapon
         weapon = sub
         swapCdT = SUB_SWAP_CD
@@ -14214,6 +14253,8 @@ return "$name 已离队。"
             eliteKills = 0; bossKills = 0; chestsOpened = 0; potionsDrunk = 0; eventsUsed = 0
         combo = 0; comboT = 0f; maxCombo = 0   // v4.2：连击与高光计数同口径重置
         perfectDodges = 0; perfectDodgeThisRoll = false   // v4.58：完美闪避同口径重置
+        comboMilestoneMask = 0; counterT = 0f   // v4.78 瞬时量同口径重置
+        rollBufferT = 0f; skillBufferT = 0f; swapBufferT = 0f
             runStartMs = System.currentTimeMillis()
             state = STATE_PLAYING
             log.clear(); logCounts.clear()
