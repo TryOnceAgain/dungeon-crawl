@@ -15649,7 +15649,8 @@ object SaveCode {
         "imp_met", "pet_on", "pet_evo_unlocked", "sfx_on", "music_on",
         "stats_seeded_v34", "ctl_reduce_shake", "ctl_hit_feel", "ctl_cb_palette",
         "ctl_ui_anim", "ctl_guide_on", "ctl_input_diag", "ctl_objective_on",
-        "ctl_reduce_flash", "supply_run_active", "v460_diff_notice")
+        "ctl_reduce_flash", "supply_run_active", "v460_diff_notice",
+        "story_prologue_seen")
     private val FLOAT_KEYS = setOf(
         "hud_opacity", "ctl_opacity", "ctl_scale",
         "ctl_joy_dx", "ctl_joy_dy", "ctl_btn_dx", "ctl_btn_dy")
@@ -16151,6 +16152,51 @@ object MapUi {
  * （探索满 3 房或下楼完成）。每步也可点「知道了」手动推进，点「跳过引导」
  * 直接全完成。老玩家首层也会看到一次（可跳过），设置里关掉永不再出。
  */
+
+/**
+ * v4.86 剧情序章纯逻辑层：审计——INTRO_PAGES 4 页自 v1.8 起每局新开无条件全播
+ * （无已看标记、无幕题、无角色幕、无重看入口、跳过热区 <48dp），真缺口在
+ * 「只看一次 + 可重看 + 角色为何下地牢」，不在重写世界观。故原 4 页原文保留
+ * 为前四幕，新增第五幕角色专属动机（与开局日志 CHAR_OPENING_LINES 互补不重复），
+ * 已看标记只存 prefs（SEEN_KEY，旧 prefs 无此键默认未看、零迁移），不入存档、
+ * 不碰生成流/战斗 RNG、零数值。文案与判定同源于此，JVM 可测。
+ */
+object StoryLogic {
+    const val SEEN_KEY = "story_prologue_seen"
+    const val PAGE_COUNT = 5
+    val ACT_TITLES = arrayOf("第一幕 · 裂隙", "第二幕 · 封印", "第三幕 · 锁锈", "第四幕 · 轮到你")
+    /** 七位角色为何下地牢（索引同 CHAR_NAMES；与 CHAR_OPENING_LINES 的临场一句分工：此为动机）。 */
+    val CHAR_MOTIVE_LINES = arrayOf(
+        "骑士团只剩你一个还穿得动这身甲。\n团长霍恩的徽记在你手里——接他回家，或者接他的岗。",
+        "临渊城的水渠年年被爬上来的东西堵死，悬赏贴满了酒馆的墙。\n你接了最贵的那张：下到第二十层，把源头堵上。",
+        "裂隙的回声里，混着失传的星辰魔法——学院禁了三十年的那一页。\n你想亲耳听完它，顺便看看，锁为什么会锈。",
+        "三十年前没能把团长带回来的人里，有你的师父。\n这一次，你从暗处走——把欠的那条命，还上。",
+        "回声里有太多没回家的人，夜夜在废井边排队。\n你听得见他们，也听得见霍恩。带路这件事，只能你来。",
+        "你的药剂能让伤口闭合，却治不好一座城的失眠。\n下去看看：回声到底是病，还是有人在下面喊疼。",
+        "封印在你眼里不是传说，是一套三十年没检修的机关。\n锁锈了就换锁——工具箱带齐，你下去检修。"
+    )
+
+    /** 序章五页（前四幕=INTRO_PAGES 原文加幕题，第五幕=角色动机+开场白引文）。char 越界钳制。 */
+    fun pages(char: Int): Array<String> {
+        val c = char.coerceIn(0, Game.CHAR_NAMES.size - 1)
+        val out = ArrayList<String>(PAGE_COUNT)
+        for (i in StoryText.INTRO_PAGES.indices)
+            out.add("序章\n${ACT_TITLES.getOrElse(i) { "第${i + 1}幕" }}\n\n${StoryText.INTRO_PAGES[i]}")   // v4.86 审查 P2-2：幕题表长漂移不越界
+        out.add("序章\n第五幕 · ${Game.CHAR_NAMES[c]}\n\n${CHAR_MOTIVE_LINES[c]}\n\n「${StoryText.CHAR_OPENING_LINES[c]}」")
+        return out.toTypedArray()
+    }
+
+    /** 自动播放判定：仅主线首看（未看过）自动播；看过/跳过后不再自动弹，其余模式不打断开局。 */
+    fun shouldAutoShow(seen: Boolean, mode: Int): Boolean = !seen && mode == Game.MODE_STORY
+
+    /** 翻页推进：返回下一页号，-1=播完收尾。越界输入一律收尾，防卡死在文案层。 */
+    fun advance(cur: Int, total: Int): Int =
+        if (total <= 0 || cur < 0 || cur + 1 >= total) -1 else cur + 1
+
+    fun pageHint(cur: Int, total: Int): String =
+        if (total <= 0) "" else "${cur.coerceIn(0, total - 1) + 1}/$total · 轻点任意处继续"
+}
+
 object GuideLogic {
     const val STEP_COUNT = 3
     const val MASK_ALL = 0b111

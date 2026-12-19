@@ -235,6 +235,8 @@ class MainActivity : Activity() {
     private var storyPages: Array<String> = emptyArray()
     private var storyPage = 0
     private var storyDone: (() -> Unit)? = null
+    private lateinit var storyHint: TextView   // v4.86：序章页码提示（1/5）
+    private var storyMarkSeen = false          // v4.86：本轮文案播完/跳过后落已看标记
     private var endingShown = false
     private var eventDialog: Dialog? = null
     private var gachaTenArmedAt = 0L // v4.73：扭蛋十连二次确认待确认时刻（5 秒窗，面板重开清零）
@@ -2145,13 +2147,16 @@ class MainActivity : Activity() {
             text = "跳过 ▸"
             textSize = UiKit.textBody
             setTextColor(UiKit.textSub)
+            gravity = Gravity.CENTER
+            minHeight = dp(UiKit.minHitDp)   // v4.86：跳过热区补至 ≥48dp（旧版约 40dp）
+            minWidth = dp(88)
             setPadding(dp(16), dp(10), dp(16), dp(10))
             setOnClickListener { finishStory() }
         }
         storyLayer.addView(storySkip, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.END).apply { topMargin = dp(28); rightMargin = dp(12) })
-        val storyHint = TextView(this).apply {
+        storyHint = TextView(this).apply {
             text = "轻点任意处继续"
             textSize = UiKit.textSmall
             setTextColor(UiKit.textWeak)
@@ -2560,21 +2565,25 @@ class MainActivity : Activity() {
 
     // ---------------- v1.8：全屏文案页（开场导入 / 结局页） ----------------
 
-    private fun showStoryPages(pages: Array<String>, done: () -> Unit) {
+    private fun showStoryPages(pages: Array<String>, markSeen: Boolean = false, done: () -> Unit) {
         storyPages = pages
         storyPage = 0
         storyDone = done
+        storyMarkSeen = markSeen
         storyText.text = pages.getOrElse(0) { "" }
+        storyHint.text = StoryLogic.pageHint(0, pages.size)
         storyLayer.visibility = View.VISIBLE
         Sfx.play("click")
     }
 
     private fun advanceStory() {
-        storyPage++
-        if (storyPage >= storyPages.size) {
+        val next = StoryLogic.advance(storyPage, storyPages.size)
+        if (next < 0) {
             finishStory()
         } else {
+            storyPage = next
             storyText.text = storyPages[storyPage]
+            storyHint.text = StoryLogic.pageHint(storyPage, storyPages.size)
             Sfx.play("click")
         }
     }
@@ -2582,6 +2591,11 @@ class MainActivity : Activity() {
     private fun finishStory() {
         if (storyLayer.visibility != View.VISIBLE) return
         storyLayer.visibility = View.GONE
+        // v4.86：序章看完或跳过都算已看，不再自动弹出（重看走图鉴入口）
+        if (storyMarkSeen) {
+            storyMarkSeen = false
+            prefs.edit().putBoolean(StoryLogic.SEEN_KEY, true).apply()
+        }
         val done = storyDone
         storyDone = null
         done?.invoke()
@@ -2607,8 +2621,9 @@ class MainActivity : Activity() {
     }
 
     private fun startNewRun() {
-        // v1.8：新局先过开场导入 4 屏（可跳过），播完才真正开局；继续游戏不走这里
-        showStoryPages(StoryText.INTRO_PAGES) {
+        // v4.86：序章五幕仅主线首看自动播（看过/跳过不再弹，其余模式不打断；
+        // 重看走图鉴「重看序章」）；继续游戏不走这里
+        val proceed: () -> Unit = {
             applyMetaSnapshot(forLoad = false)   // v2.1：开局定格局外成长快照 + 本局 run_id
             // v3.26：主线/无尽在开局漏斗处先过契约三选一（可跳过）——契约须在 newRun
             // 之前定下，第一层生成即刻吃契约口径；每日/连战由 promptContract 直接放行
@@ -2630,6 +2645,11 @@ class MainActivity : Activity() {
                 toastSeedCode()   // v3.22：开局信息报本局种子码（可分享/复现本局）
             }
             }
+        }
+        if (StoryLogic.shouldAutoShow(prefs.getBoolean(StoryLogic.SEEN_KEY, false), selectedMode)) {
+            showStoryPages(StoryLogic.pages(selectedChar), markSeen = true) { proceed() }
+        } else {
+            proceed()
         }
     }
 
@@ -4711,6 +4731,16 @@ class MainActivity : Activity() {
         }
         renderCodexReward()
         panel.addView(rewardBox)
+        // v4.86：序章重看入口（按当前所选角色的第五幕；热区由 dialogJellyButton 保证 ≥48dp）
+        val codexDialogRef = arrayOfNulls<Dialog>(1)
+        panel.addView(dialogJellyButton("📖 重看序章（${Game.CHAR_NAMES[selectedChar]}篇）") {
+            codexDialogRef[0]?.dismiss()
+            showStoryPages(StoryLogic.pages(selectedChar)) {}   // v4.86 审查 P2-1：重看不落已看标记，防新玩家先翻图鉴封口主线首播
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        })
         val listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(12)) }  // v4.33 末卡与完成钮留距（DeepSeek）
         val tabLabels = arrayOf(
             "怪物 ${codexCount(CODEX_MON_KEY, Game.MON_NAMES.size)}/${Game.MON_NAMES.size}",
@@ -4782,6 +4812,7 @@ class MainActivity : Activity() {
         renderTabs(); renderList()
         val d = panelDialog(panel)
         dialogRef[0] = d
+        codexDialogRef[0] = d   // v4.86：重看序章钮关面板用
         d.show()
     }
 

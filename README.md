@@ -4,7 +4,7 @@
 Canvas 渲染，无第三方依赖、无账号、无广告，离线可玩。
 
 - 下载：https://dixia-tanxian.pages.dev/（游戏内可在线升级）
-- 包名 `com.chang.dungeoncrawl`，minSdk 26 / targetSdk 36（v4.82.0，另有商店版 AAB 去自更新）
+- 包名 `com.chang.dungeoncrawl`，minSdk 26 / targetSdk 36（v4.86.0，另有商店版 AAB 去自更新）
 - 当前版本见根目录 `VERSION` 文件，版本历史见 `ROADMAP.md`
 
 ## 玩法
