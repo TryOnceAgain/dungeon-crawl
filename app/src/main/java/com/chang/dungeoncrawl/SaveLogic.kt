@@ -9,15 +9,17 @@ package com.chang.dungeoncrawl
 object SaveLogic {
 
     // ---- v4.60 模式独立存档槽（用户指定：不同模式存档互不覆盖）----
-    // 槽位 id：0..5 = 六模式（Game.MODE_*），6 = 种子局独立槽（不占模式槽，
-    // 新种子局只覆盖旧种子局）。每槽独立三键（主/备/tmp 原子写口径不变）。
-    const val SLOT_SEED = 6
-    const val SLOT_COUNT = 7
+    // 槽位 id：0..6 = 七模式（Game.MODE_*，v4.79 大地图探索=6），7 = 种子局
+    // 独立槽（不占模式槽，新种子局只覆盖旧种子局）。每槽独立三键（主/备/tmp
+    // 原子写口径不变）。v4.79 种子槽 id 由 6 改 7，但键名 run_v4_seed 不变，
+    // 旧种子档零迁移；大地图用新键 run_v4_m6，不覆盖任何旧槽。
+    const val SLOT_SEED = 7
+    const val SLOT_COUNT = 8
     fun slotId(mode: Int, seeded: Boolean): Int =
-        if (seeded) SLOT_SEED else mode.coerceIn(0, 5)
+        if (seeded) SLOT_SEED else mode.coerceIn(0, 6)
     /** 槽位三键（main, bak, tmp）。 */
     fun slotKeys(slot: Int): Triple<String, String, String> {
-        val base = if (slot == SLOT_SEED) "run_v4_seed" else "run_v4_m${slot.coerceIn(0, 5)}"
+        val base = if (slot == SLOT_SEED) "run_v4_seed" else "run_v4_m${slot.coerceIn(0, 6)}"
         return Triple(base, base + "_bak", base + "_tmp")
     }
     /** v4.59 及以前单槽旧键（迁移来源，迁移后全清防复活）。 */

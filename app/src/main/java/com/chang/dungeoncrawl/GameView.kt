@@ -1595,6 +1595,45 @@ class GameView(context: Context, private val game: Game) : View(context) {
             }, nxp, nyp - tile * 0.62f, tile, Color.rgb(245, 197, 66))
         }
 
+        // v4.79：大地图原野物件（营地帐篷篝火 / 地窟洞口 / 三地标 / 采集点）
+        // ——全程序绘制 + 名牌；已采集/已探访换灰败外观。仅原野（地窟层不画）。
+        if (game.isWorld() && !game.worldInCave) {
+            val lay = game.worldLayout
+            if (lay != null) {
+                fun wobj(c: Int, glyph: String, body: Int, name: String, nameColor: Int, dim: Boolean) {
+                    val ox = px(c % Game.W + 0.5f); val oy = py(c / Game.W + 0.5f)
+                    p.color = Color.argb(70, 0, 0, 0)
+                    ovalRect.set(ox - tile * 0.36f, oy + tile * 0.26f, ox + tile * 0.36f, oy + tile * 0.46f)
+                    canvas.drawOval(ovalRect, p)
+                    p.color = if (dim) Color.rgb(88, 86, 84) else body
+                    canvas.drawCircle(ox, oy, tile * 0.4f, p)
+                    textPaint.color = Color.WHITE
+                    textPaint.textSize = tile * 0.5f
+                    textPaint.isFakeBoldText = true
+                    canvas.drawText(glyph, ox, oy + tile * 0.18f, textPaint)
+                    textPaint.isFakeBoldText = false
+                    textPaint.textSize = tile * 0.3f
+                    drawNameTag(canvas, name, ox, oy - tile * 0.62f, tile, nameColor)
+                }
+                wobj(lay.camp, "营", Color.rgb(196, 120, 52), "原野营地", Color.rgb(245, 197, 66), game.worldCampRested)
+                wobj(lay.cave, "窟", Color.rgb(52, 44, 66), "地窟入口", Color.rgb(206, 178, 255), false)
+                val lmGlyph = arrayOf("碑", "树", "塔")
+                for (i in lay.landmarks.indices) {
+                    val seen = game.worldLandmarkMask and (1 shl i) != 0
+                    wobj(lay.landmarks[i], lmGlyph[i], Color.rgb(90, 140, 110),
+                        WorldLogic.LANDMARK_NAMES[i], Color.rgb(160, 230, 180), seen)
+                }
+                val gGlyph = arrayOf("草", "矿", "皮")
+                val gColor = intArrayOf(Color.rgb(90, 170, 80), Color.rgb(150, 140, 130), Color.rgb(180, 130, 80))
+                for (i in lay.gathers.indices) {
+                    if (game.worldGatherMask and (1 shl i) != 0) continue
+                    val k = WorldLogic.gatherKind(i)
+                    wobj(lay.gathers[i], gGlyph[k], gColor[k],
+                        WorldLogic.GATHER_NAMES[k], Color.rgb(200, 240, 200), false)
+                }
+            }
+        }
+
         // v3.0：事件房物件（祭坛 / 泉水 / 赌徒）——全程序绘制（石坛+坛火 / 水洼 / 人物圆），
         // 已使用换灰败外观（熄火 / 干涸）；赌徒离场（eventUsed）后不再绘制
         if (game.eventKind >= 0 && !(game.eventKind == Game.EVK_GAMBLER && game.eventUsed)) {
@@ -4429,7 +4468,8 @@ class GameView(context: Context, private val game: Game) : View(context) {
             visited = game.rooms.count { it.visited }, total = game.rooms.size,
             exitVisited = game.rooms.any { it.type == Game.RT_EXIT && it.visited },
             questShort = questShort, hpFrac = hpFrac, potions = potions,
-            challengeActive = game.challengeState == Game.CHALLENGE_STATE_ACTIVE)
+            challengeActive = game.challengeState == Game.CHALLENGE_STATE_ACTIVE,
+            world = game.isWorld(), worldInCave = game.worldInCave)
         val text = ObjectiveLogic.fitText(rawText, 36)
         val oldAlign = textPaint.textAlign
         textPaint.textAlign = Paint.Align.LEFT

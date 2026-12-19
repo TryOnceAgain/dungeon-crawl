@@ -1229,6 +1229,16 @@ class MainActivity : Activity() {
             e.apply()
             return
         }
+        // v4.79：大地图纪录单独存（world_deepest / world_kills），不写主线分难度键；
+        // 无通关终点（战死结算残响走通用漏斗），名人堂只进击杀/残响两榜。
+        if (game.isWorld()) {
+            if (!game.seededRun) {
+                if (game.floor > prefs.getInt("world_deepest", 0)) e.putInt("world_deepest", game.floor)
+                if (game.kills > prefs.getInt("world_kills", 0)) e.putInt("world_kills", game.kills)
+            }
+            e.apply()
+            return
+        }
         val d = game.difficulty
         // v3.22：种子局不写主线分难度纪录键（只进名人堂），口径同每日分支
         if (!game.seededRun) {
@@ -1595,6 +1605,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 setPadding(dp(4), dp(4), dp(4), dp(3)) // v4.36 修复轮再压
+                minimumHeight = dp(UiKit.minHitDp)   // v4.79：七模式卡热区 ≥48dp 保底
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     .apply { if (i % 3 > 0) leftMargin = dp(8) }
                 isClickable = true
@@ -2341,6 +2352,17 @@ class MainActivity : Activity() {
             }
             return
         }
+        // v4.79：大地图纪录行（world_deepest / world_kills 独立键）
+        if (selectedMode == Game.MODE_WORLD) {
+            val deep = prefs.getInt("world_deepest", 0)
+            val kills = prefs.getInt("world_kills", 0)
+            bestView.text = if (deep > 0) {
+                "最佳纪录（大地图）：到达区域等级 $deep · 单局击杀 $kills · 原野与地窟，一来一回。"
+            } else {
+                "大地图探索：开放原野采集探访地标，北边地窟通关后区域等级 +1、野外更危险。"
+            }
+            return
+        }
         // v2.0：纪录行随所选模式切换——无尽显示无尽最深层/击杀，主线沿用分难度纪录
         if (selectedMode == Game.MODE_ENDLESS) {
             val deep = prefs.getInt("endless_deepest", 0)
@@ -2898,6 +2920,8 @@ class MainActivity : Activity() {
             val where = if (slot == SaveLogic.SLOT_SEED) "种子局" else Game.MODE_NAMES[slot]
             if (parts.size > 24 && parts[18] == Game.MODE_RUSH.toString()) {
                 "$where · 连战第 ${parts[24].split(",")[0]} 轮 · Lv.${f[4]} · 金币 ${f[6]}"
+            } else if (parts.size > 18 && parts[18] == Game.MODE_WORLD.toString()) {
+                "$where · 区域等级 ${parts[1]} · Lv.${f[4]} · 金币 ${f[6]}"
             } else {
                 "$where · 第 ${parts[1]} 层 · Lv.${f[4]} · 金币 ${f[6]}"
             }
@@ -3014,7 +3038,12 @@ class MainActivity : Activity() {
         panel.addView(TextView(this).apply {
             text = (if (game.isExpedition()) "深渊远征 · " else if (game.isEndless()) "无尽 · " else "") +
                 (if (game.ngLevel > 0) "第 ${game.ngLevel + 1} 周目 · NG+${game.ngLevel} · " else "") +   // v3.3
-                "难度：${Game.DIFF_NAMES[game.difficulty]} · ${if (game.isRush()) "连战第 ${game.rushRound} 轮（已杀 Boss ${game.rushBosses}）" else "第 ${game.floor} 层${if (game.trialActive) "（试炼）" else ""}${if (game.floorMutation != Game.MUT_NONE) "（变异·${Game.MUT_NAMES[game.floorMutation]}）" else ""}${if (game.floorCurse) "（诅咒）" else ""}"} · Lv.${game.level}"
+                "难度：${Game.DIFF_NAMES[game.difficulty]} · ${when {
+                    game.isRush() -> "连战第 ${game.rushRound} 轮（已杀 Boss ${game.rushBosses}）"
+                    game.isWorld() && game.worldInCave -> "地窟第 ${game.floor} 层（已通关 ${game.worldCavesCleared} 次）"
+                    game.isWorld() -> "临渊原野 · 区域等级 ${game.floor}（地标 ${Integer.bitCount(game.worldLandmarkMask)}/3 · 采集 ${Integer.bitCount(game.worldGatherMask)}/6）"
+                    else -> "第 ${game.floor} 层${if (game.trialActive) "（试炼）" else ""}${if (game.floorMutation != Game.MUT_NONE) "（变异·${Game.MUT_NAMES[game.floorMutation]}）" else ""}${if (game.floorCurse) "（诅咒）" else ""}"
+                }} · Lv.${game.level}"
             textSize = UiKit.textSmall
             setTextColor(UiKit.textSub)
             gravity = Gravity.CENTER
@@ -5952,7 +5981,12 @@ class MainActivity : Activity() {
         enText.text = "${game.energy.toInt()}/${Game.MAX_ENERGY.toInt()}"
         // v3.8：信息行只留一行——层数/模式/周目 + 角色 + 击杀/天赋；
         // 等级进圆徽、试炼/变异/祭坛/血契进标记排、委托改进浮现提示（各自在别处渲染）
-        infoText.text = "${if (game.ngLevel > 0) "NG+${game.ngLevel} · " else ""}${if (game.isRush()) "连战第 ${game.rushRound} 轮" else "第 ${game.floor} 层"} · ${Game.CHAR_NAMES[game.character]} · " +
+        infoText.text = "${if (game.ngLevel > 0) "NG+${game.ngLevel} · " else ""}${when {
+            game.isRush() -> "连战第 ${game.rushRound} 轮"
+            game.isWorld() && game.worldInCave -> "地窟第 ${game.floor} 层"
+            game.isWorld() -> "原野 · 区域 ${game.floor}"
+            else -> "第 ${game.floor} 层"
+        }} · ${Game.CHAR_NAMES[game.character]} · " +
             "击杀 ${game.kills}" + if (game.reviveCoin) " · 复活币✓" else "" +
             if (game.talents.isNotEmpty()) " · 天赋 ${game.talents.size}" else "" +
             // v4.0：远征未存残响与当前倍率（顶部信息行内，不新造遮挡层）
@@ -6523,6 +6557,8 @@ class MainActivity : Activity() {
             Game.EV_EVENT_SACRIFICE -> showSacrificeDialog()
             Game.EV_EVENT_CURSED_CHEST -> showCursedChestDialog()
             Game.EV_ELITE_CHOICE -> showEliteChoiceDialog()
+            Game.EV_WORLD_CAMP -> showWorldCampDialog()   // v4.79：大地图营地
+            Game.EV_WORLD_CAVE -> showWorldCaveDialog()   // v4.79：大地图地窟入口
         }
     }
 
@@ -8208,6 +8244,47 @@ class MainActivity : Activity() {
     }
 
     /** v3.0：泉水——畅饮回 50% 最大生命 / 汲水得药水 ×2，二选一，选完干涸。 */
+    /** v4.79：大地图营地——休息（每区域等级一次）/ 传送已探访地标 / 离开。 */
+    private fun showWorldCampDialog() {
+        val talk = NpcTalk("⛺ 原野营地")
+        val opts = ArrayList<Pair<String, () -> Unit>>()
+        if (!game.worldCampRested) {
+            opts.add("休息（回复 ${WorldLogic.CAMP_HEAL_FRAC * 100}%% 最大生命，本区域限一次）".replace("%%", "%") to {
+                val healed = game.resolveWorldCampRest()
+                talk.node("篝火噼啪作响，你歇了口气。（恢复 $healed 点生命）",
+                    "离开" to { talk.close() })
+            })
+        }
+        for (i in WorldLogic.LANDMARK_NAMES.indices) {
+            if (game.worldLandmarkMask and (1 shl i) != 0) {
+                opts.add("传送到「${WorldLogic.LANDMARK_NAMES[i]}」" to {
+                    game.resolveWorldTeleport(i)
+                    talk.close()
+                })
+            }
+        }
+        opts.add("离开" to { talk.close() })
+        talk.node(
+            "营地是原野上的落脚点：休息回血，或借传送阵去已探访的地标。" +
+                if (game.worldLandmarkMask == 0) "\n（先去探访一处地标，传送阵才会亮起）" else "",
+            *opts.toTypedArray())
+        talk.show()
+    }
+
+    /** v4.79：大地图地窟入口——进一层地牢，清出口房走楼梯返回原野并升区域等级。 */
+    private fun showWorldCaveDialog() {
+        val talk = NpcTalk("🕳 地窟入口")
+        talk.node(
+            "洞口向下吹着冷风。里面是一层地牢（强度按区域等级 ${game.floor} 缩放），" +
+                "清掉出口房守卫后走楼梯即可回到原野，区域等级 +1 并领取通关金币。",
+            "进入地窟" to {
+                game.resolveWorldCaveEnter()   // 先结算（close 会清 pendingEvent）
+                talk.close()
+            },
+            "先在原野逛逛" to { talk.close() })
+        talk.show()
+    }
+
     private fun showSpringDialog() {
         val talk = NpcTalk("💧 地脉清泉")
         if (game.eventUsed) {

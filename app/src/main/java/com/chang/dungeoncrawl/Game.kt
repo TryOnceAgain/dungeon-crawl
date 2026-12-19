@@ -440,10 +440,11 @@ class Game(seed: Long = System.nanoTime()) {
         const val MODE_RUSH = 3   // v2.9：Boss 连战（单层竞技场，轮轮见 Boss）
         const val MODE_ABYSS = 4   // v4.0：深渊远征（无尽下潜 + 远征残响存入/深入抉择）
         const val MODE_WEEKLY = 5  // v4.9：每周挑战（ISO 周种子 + 周规则，20 层、难度固定普通）
-        val MODE_NAMES = arrayOf("主线", "无尽", "每日挑战", "Boss 连战", "深渊远征", "每周挑战")
+        const val MODE_WORLD = 6   // v4.79：大地图探索（开放原野/地标/采集/营地传送/地窟双向，独立存档槽）
+        val MODE_NAMES = arrayOf("主线", "无尽", "每日挑战", "Boss 连战", "深渊远征", "每周挑战", "大地图探索")
         // v4.18：显式断行——旧版单行长串在 3 列卡里中途折行（「无限下潜 · 拼最/深层」），
         // 改两行均衡排布（仅开始页模式卡消费此表）
-        val MODE_DESC = arrayOf("20 层\n通关结局", "无限下潜\n拼最深层", "今日种子\n全员同局", "单层竞技场\n连战 Boss", "存入撤离\n或深入翻倍", "本周规则\n同周同局")
+        val MODE_DESC = arrayOf("20 层\n通关结局", "无限下潜\n拼最深层", "今日种子\n全员同局", "单层竞技场\n连战 Boss", "存入撤离\n或深入翻倍", "本周规则\n同周同局", "开放原野\n采集地窟")
 
         /** v2.2：每日挑战种子 = 当地日期 yyyyMMdd 的数值（如 2026-11-30 → 20261130）。 */
         fun dailySeedFor(year: Int, month: Int, day: Int): Long =
@@ -504,7 +505,7 @@ class Game(seed: Long = System.nanoTime()) {
          *  加权和 mod 256，抄错一位大概率检出，解码端再叠版本/参数范围/填充位校验。 */
         fun encodeSeedCode(seed: Long, mode: Int, diff: Int, char: Int, ng: Int): String {
             val b = ByteArray(12)
-            if (mode == MODE_ABYSS || mode == MODE_WEEKLY) {
+            if (mode == MODE_ABYSS || mode == MODE_WEEKLY || mode == MODE_WORLD) {
                 b[0] = SEED_CODE_VER2.toByte()
                 b[1] = ((mode and 7) or ((diff and 3) shl 3) or ((char and 7) shl 5)).toByte()
             } else {
@@ -1017,6 +1018,8 @@ class Game(seed: Long = System.nanoTime()) {
         const val EV_EVENT_CURSED_CHEST = 23
         const val EV_NPC_HERBALIST = 24   // v4.63：药剂师白芷（NPC 房第四位，走同一 pendingEvent 管线）
         const val EV_NPC_STORYTELLER = 25 // v4.63：说书人陆九章（NPC 房第五位，同管线）
+        const val EV_WORLD_CAMP = 26      // v4.79：大地图营地（休息/传送地标，走 NpcTalk 管线）
+        const val EV_WORLD_CAVE = 27      // v4.79：大地图地窟入口（进地牢层，通关楼梯返回原野）
 
         // ---- v3.0：事件房 ----
         const val EVK_NONE = -1
@@ -3274,6 +3277,7 @@ class Game(seed: Long = System.nanoTime()) {
     fun isRush(): Boolean = mode == MODE_RUSH
     fun isExpedition(): Boolean = mode == MODE_ABYSS
     fun isWeekly(): Boolean = mode == MODE_WEEKLY
+    fun isWorld(): Boolean = mode == MODE_WORLD   // v4.79：大地图探索
 
     /** v4.9：本局每周规则 id（非每周局恒 -1）——由 runSeed 的周序现算，
      *  生成/读档复现/结算共用同一口径，不另存字段。 */
@@ -3371,6 +3375,15 @@ class Game(seed: Long = System.nanoTime()) {
     var rushBuffPending = RUSH_BUFF_NONE   // 间歇已购、待下一轮生效的增益（非间歇恒 NONE，存档一致性据此校验）
     var rushShopBathUsed = false           // 本间歇圣光沐浴已购（限 1 次）
     var rushShopModsBought = 0             // 本间歇已购改装件数（限 RUSH_SHOP_MOD_LIMIT 件）
+    // ---- v4.79：大地图探索状态（floor 复用为区域等级 tier；入存档尾段 parts[51]）----
+    var worldInCave = false                // true=在地窟地牢层，false=在开放原野
+    var worldLandmarkMask = 0              // 本 tier 已首访地标掩码（bit=地标下标，换 tier 清零）
+    var worldGatherMask = 0                // 本 tier 已采集掩码（bit=采集点下标，换 tier 清零）
+    var worldCampRested = false            // 本 tier 营地休息已用（换 tier 清零）
+    var worldCavesCleared = 0              // 整局地窟通关次数（纪录/结算展示）
+    var worldLayout: WorldLogic.Layout? = null  // 当前原野布局（确定性重算，不入存档）
+    private var worldCampAway = true
+    private var worldCaveAway = true
     // ---- v3.3：新周目（本局周目数，入存档 v14 尾部 parts[26]；非主线局恒 0） ----
     var ngLevel = 0
     /**
@@ -3405,7 +3418,7 @@ class Game(seed: Long = System.nanoTime()) {
     }
 
     /** v2.0：本层是否有下楼楼梯——主线终局层（20）无；无尽永远有。 */
-    fun hasStairs(): Boolean = isEndless() || isExpedition() || floor < MAX_FLOOR
+    fun hasStairs(): Boolean = isEndless() || isExpedition() || isWorld() || floor < MAX_FLOOR   // v4.79：地窟层楼梯=返回原野
 
     var character = CHAR_KNIGHT
     // ---- v1.8.2：本局难度（0 简单 / 1 普通 / 2 困难）与缩放倍率收口 ----
@@ -4599,6 +4612,10 @@ class Game(seed: Long = System.nanoTime()) {
         rushShopBathUsed = false; rushShopModsBought = 0
         // v4.0：远征状态整局重置（未存残响/倍率档/抉择落定层/撤离标志全归零）
         expShards = 0; expTier = 0; expLastChoiceFloor = 0; expWithdrawn = false
+        // v4.79：大地图状态整局重置（原野/地标/采集/营地/地窟计数全归零）
+        worldInCave = false; worldLandmarkMask = 0; worldGatherMask = 0
+        worldCampRested = false; worldCavesCleared = 0; worldLayout = null
+        worldCampAway = true; worldCaveAway = true
         bonusShards = 0 // v4.14：献祭残响加发整局重置
         gachaPity = 0; gachaPulls = 0; mercCrossed = false // v4.70：扭蛋保底整局重置；v4.71 佣兵跨层标记同重置
         dismissMerc() // v4.70：雇佣兵不跨局
@@ -4612,6 +4629,10 @@ class Game(seed: Long = System.nanoTime()) {
             generateRushArena()
             spawnRushBoss()
             say("Boss 连战：第 1 轮！击溃一只只 Boss，看看你能撑到第几轮。")
+        } else if (isWorld()) {
+            // v4.79：大地图开局——落在原野营地旁，不走地牢层生成
+            generateWorldMap()
+            say("大地图探索：临渊原野。采集材料、探访地标，北边的地窟通向更深处。")
         } else {
             generateFloor()
             say(StoryText.FLOOR_LINES[0])
@@ -4939,6 +4960,114 @@ class Game(seed: Long = System.nanoTime()) {
      * playerCell 口径和普通层一致；RT_START 非战斗房，不触发锁门与清房掉箱，
      * 怪物 roomCell 统一记中心格 4。
      */
+    // ================= v4.79：大地图探索（开放原野 / 地窟双向） =================
+
+    /**
+     * 生成当前 tier 的开放原野：整图开放（外圈墙、内部地板、树石柱障碍），
+     * rooms 仍登记 9 格 RT_START（小地图/playerCell 口径与普通层一致，
+     * RT_START 非战斗房不锁门、不清房掉箱）；野怪/地标/采集/营地/地窟
+     * 位置全由 WorldLogic 确定性布局给出（不耗生成流/战斗流）。
+     * 每次进入原野（开局/地窟返回）野怪与采集刷新，地标/营地掩码由
+     * 调用方按 tier 决定是否清零（返回新 tier 时清，读档恢复不清）。
+     */
+    fun generateWorldMap() {
+        dismissAlly(withFx = false)
+        clearTurret()
+        tiles = IntArray(W * H)
+        secretFound = false; secretWallX = -1; secretWallY = -1
+        secretX0 = -1; secretY0 = -1; secretW = 0; secretH = 0
+        genLoopDoorTiles.clear()
+        rooms.clear(); doors.clear(); monsters.clear(); items.clear()
+        chests.clear(); barrels.clear()
+        projectiles.clear(); particles.clear(); floaters.clear(); coinFlies.clear()
+        fxAnims.clear(); fxPending.clear(); zapFx.clear(); windStreaks.clear()
+        pendingProjectiles.clear(); clearEnemyProjectilesPending = false
+        hasMerchant = false; merchantX = -1; merchantY = -1; merchantCell = -1
+        shopWeapon = null; shopWeaponSold = false; shopPotionLeft = 3; shopReviveSold = false
+        shopMod = -1; shopModSold = false
+        shopArmor = null; shopArmorPrice = 0; shopArmorSold = false
+        shopElixir = -1; shopElixirSold = false
+        lockCell = -1
+        resetNpcFloorState()   // 事件房/NPC 本层状态清零（审查 P1-3 核对：同 generateFloor 口径）
+        pendingEvent = EV_NONE; eventWeapons = null; eventItem = null
+        floorMutation = MUT_NONE; trialActive = false; trialNext = false
+        trialStairsX = -1; trialStairsY = -1
+        for (cell in 0..8) {
+            val room = FloorRoom(cell, RT_START)
+            room.cleared = true
+            if (cell == 7) room.visited = true   // 出生点在南中格
+            rooms.add(room)
+        }
+        for (yy in 1 until H - 1) for (xx in 1 until W - 1) setTile(xx, yy, T_FLOOR)
+        val lay = WorldLogic.layout(runSeed, floor)
+        worldLayout = lay
+        for (o in lay.obstacles) setTile(o % W, o / W, T_PILLAR)
+        fx = lay.spawn % W + 0.5f; fy = lay.spawn / W + 0.5f
+        stairsX = -1; stairsY = -1
+        worldCampAway = true; worldCaveAway = true
+        for ((type, c, elite) in lay.monsters) {
+            val m = makeMonster(type, c % W + 0.5f, c / W + 0.5f, elite)
+            m.roomCell = (c / W / CH).coerceIn(0, 2) * 3 + (c % W / CW).coerceIn(0, 2)
+            monsters.add(m)
+        }
+    }
+
+    /** 地窟入口确认进入：生成一层地牢（floor=tier 缩放），楼梯通关后返回原野。 */
+    fun resolveWorldCaveEnter(): Boolean {
+        if (pendingEvent != EV_WORLD_CAVE || !isWorld() || worldInCave) return false
+        pendingEvent = EV_NONE; paused = false
+        worldInCave = true
+        generateFloor()
+        floorChanged = true
+        sfx("door")
+        say("你钻进地窟——清掉出口房的守卫，楼梯会带你回到原野（区域等级 +1）。")
+        say(StoryText.floorLine(floor))
+        return true
+    }
+
+    /** 地窟通关返回原野（descend 收口拦截）：奖励 + tier+1 + 原野刷新。 */
+    private fun returnFromCave() {
+        worldInCave = false
+        worldCavesCleared++
+        val g = addGold(WorldLogic.caveClearGold(floor))
+        say("地窟通关！带着战利品回到原野（金币 +$g），野外变得更危险了。")
+        floor++
+        worldLandmarkMask = 0; worldGatherMask = 0; worldCampRested = false
+        generateWorldMap()
+        floorChanged = true
+        sfx("door")
+        say("临渊原野 · 区域等级 $floor：地标与采集已刷新，地窟入口在北边。")
+    }
+
+    /** 营地休息：回复 25% 最大生命，每 tier 一次。返回实际回复，-1=不可用。 */
+    fun resolveWorldCampRest(): Int {
+        if (pendingEvent != EV_WORLD_CAMP || !isWorld() || worldInCave || worldCampRested) return -1
+        worldCampRested = true
+        val heal = (maxHp * WorldLogic.CAMP_HEAL_FRAC).roundToInt().coerceAtLeast(1)
+        val real = min(maxHp, hp + heal) - hp
+        hp += real
+        say("在营地歇了口气：恢复 $real 点生命。")
+        spawnParticle(fx, fy, 0xFF7FD08A.toInt(), 12, 2.4f)
+        return real
+    }
+
+    /** 营地传送：到已首访地标旁（免费）。成功返回 true。 */
+    fun resolveWorldTeleport(landmarkIdx: Int): Boolean {
+        val lay = worldLayout ?: return false
+        if (pendingEvent != EV_WORLD_CAMP || !isWorld() || worldInCave) return false
+        if (landmarkIdx !in WorldLogic.LANDMARK_NAMES.indices) return false
+        if (worldLandmarkMask and (1 shl landmarkIdx) == 0) return false
+        val c = lay.landmarks[landmarkIdx]
+        fx = c % W + 0.5f; fy = c / W + 1.5f
+        if (tile(fx.toInt(), fy.toInt()) == T_PILLAR || tile(fx.toInt(), fy.toInt()) == T_WALL) {
+            fx = c % W + 0.5f; fy = c / W + 0.5f
+        }
+        worldCampAway = true; worldCaveAway = true
+        sfx("door")
+        say("营地传送阵亮起——你来到${WorldLogic.LANDMARK_NAMES[landmarkIdx]}旁。")
+        return true
+    }
+
     private fun generateRushArena() {
         dismissAlly(withFx = false)   // v3.5：连战每轮重建竞技场，盟友同样不跨轮（与不跨层同口径）
         clearTurret()                 // v4.15：炮台不跨轮
@@ -5252,7 +5381,7 @@ class Game(seed: Long = System.nanoTime()) {
         // v2.0：无尽模式没有终局层，范围改为 floor >= 2 自然出现（2/3 层保底逻辑不变，21+ 层走 70% 概率分支）。
         var npcCellSel = -1
         var npcKindSel = -1
-        if (floor >= 2 && (isEndless() || isExpedition() || floor < MAX_FLOOR) && ri < rest.size) {
+        if (floor >= 2 && (isEndless() || isExpedition() || isWorld() || floor < MAX_FLOOR) && ri < rest.size) {
             when (floor) {
                 2 -> { npcCellSel = rest[ri++]; npcKindSel = NPC_VETERAN }
                 3 -> { npcCellSel = rest[ri++]; npcKindSel = NPC_SMITH }
@@ -8592,7 +8721,7 @@ class Game(seed: Long = System.nanoTime()) {
         // 上面的 Boss 掉落（武器/防具/改装件）已照常发放，build 在间歇里继续长。
         if (isRush() && m.isBoss) { onRushBossDown(m); return }
         if (m.type == M_DEMON) {
-            if (isEndless() || isExpedition()) {
+            if (isEndless() || isExpedition() || isWorld()) {
                 // v2.0：无尽模式杀魔王不通关——播报后按普通清房走：出口房清完楼梯照常开放，继续下潜
                 say("魔王倒下了——但裂隙还在下面张着口。")
                 say("裂隙没有尽头……")
@@ -10468,6 +10597,57 @@ class Game(seed: Long = System.nanoTime()) {
                 return
             }
         }
+        // v4.79：大地图物件（仅原野）——采集/地标走近自动结算，营地/地窟走对话框
+        if (isWorld() && !worldInCave) {
+            // 审查 P1-4：布局不变量收口——任何旁路回到原野时惰性重算，不静默失功能
+            if (worldLayout == null) worldLayout = WorldLogic.layout(runSeed, floor)
+            val lay = worldLayout
+            if (lay != null) {
+                for (i in lay.gathers.indices) {
+                    if (worldGatherMask and (1 shl i) != 0) continue
+                    val c = lay.gathers[i]
+                    if (hypot(c % W + 0.5f - fx, c / W + 0.5f - fy) < 0.9f) {
+                        worldGatherMask = worldGatherMask or (1 shl i)
+                        val n = WorldLogic.gatherYield(floor)
+                        when (WorldLogic.gatherKind(i)) {
+                            0 -> gainHerb(n, "采集·药草丛")
+                            1 -> gainOre(n, "采集·铁矿脉")
+                            else -> gainLeather(n, "采集·兽皮架")
+                        }
+                        sfx("chest")
+                        spawnParticle(c % W + 0.5f, c / W + 0.5f, 0xFF7FD08A.toInt(), 8, 2.2f)
+                    }
+                }
+                for (i in lay.landmarks.indices) {
+                    if (worldLandmarkMask and (1 shl i) != 0) continue
+                    val c = lay.landmarks[i]
+                    if (hypot(c % W + 0.5f - fx, c / W + 0.5f - fy) < INTERACT_RANGE) {
+                        worldLandmarkMask = worldLandmarkMask or (1 shl i)
+                        val g = addGold(WorldLogic.landmarkGold(floor))
+                        say("探访地标「${WorldLogic.LANDMARK_NAMES[i]}」：${WorldLogic.LANDMARK_LORE[i]}（金币 +$g，营地可传送至此）")
+                        sfx("chest")
+                        spawnParticle(c % W + 0.5f, c / W + 0.5f, 0xFFF5C542.toInt(), 14, 2.6f)
+                        fireEventUse()
+                    }
+                }
+                if (pendingEvent == EV_NONE) {
+                    val campD = hypot(lay.camp % W + 0.5f - fx, lay.camp / W + 0.5f - fy)
+                    if (campD > 1.6f) worldCampAway = true
+                    if (worldCampAway && campD < INTERACT_RANGE) {
+                        worldCampAway = false
+                        pendingEvent = EV_WORLD_CAMP; paused = true
+                        return
+                    }
+                    val caveD = hypot(lay.cave % W + 0.5f - fx, lay.cave / W + 0.5f - fy)
+                    if (caveD > 1.6f) worldCaveAway = true
+                    if (worldCaveAway && caveD < INTERACT_RANGE) {
+                        worldCaveAway = false
+                        pendingEvent = EV_WORLD_CAVE; paused = true
+                        return
+                    }
+                }
+            }
+        }
         // 楼梯（v2.0：无尽模式不受 MAX_FLOOR 限制，hasStairs 恒真）
         if (hasStairs() && stairsX >= 0 && fx.toInt() == stairsX && fy.toInt() == stairsY) {
             val exitRoom = roomByCell(playerCell())
@@ -10518,6 +10698,10 @@ class Game(seed: Long = System.nanoTime()) {
             hp += real
             if (real > 0) say("宁静之地：下楼的路上喘了口气，恢复 $real 点生命。")
         }
+        // v4.79：地窟层楼梯/试炼梯 = 返回原野（双向引流）——拦截点放在离层通用
+        // 清理之后（审查 P1：祝福归还/委托清零/试炼犒赏/宁静回血不跳过，防活力
+        // 祝福 +10 上限反复进窟刷永久属性）；试炼梯同口径返回、不另开试炼层。
+        if (isWorld() && worldInCave) { returnFromCave(); return }
         trialNext = nextIsTrial
         if (mercAlive()) mercCrossed = true // v4.71：携存活雇佣兵下楼（成就「佣兵同袍」）
         floor++
@@ -11439,7 +11623,8 @@ return "$name 已离队。"
             pendingEvent == EV_EVENT_ALTAR || pendingEvent == EV_EVENT_SPRING || pendingEvent == EV_EVENT_GAMBLER ||
             pendingEvent == EV_EVENT_WELL || pendingEvent == EV_EVENT_PACT || pendingEvent == EV_EVENT_CURSE ||
             pendingEvent == EV_EVENT_REMNANT || pendingEvent == EV_EVENT_FOUNDRY || pendingEvent == EV_EVENT_SCRIBE ||
-            pendingEvent == EV_EVENT_RIFT || pendingEvent == EV_EVENT_SACRIFICE || pendingEvent == EV_EVENT_CURSED_CHEST) {
+            pendingEvent == EV_EVENT_RIFT || pendingEvent == EV_EVENT_SACRIFICE || pendingEvent == EV_EVENT_CURSED_CHEST ||
+            pendingEvent == EV_WORLD_CAMP || pendingEvent == EV_WORLD_CAVE) {
             pendingEvent = EV_NONE
         }
         gamblerStage = 0   // v3.0：赌徒大奖待选状态只活在对话内，关对话即作废（注已押下不退）
@@ -13093,6 +13278,11 @@ return "$name 已离队。"
         sb.append(';').append("v=1,p=$gachaPity,n=$gachaPulls,k=${if (mercAlive()) mercKind else -1}," +
         "h=${if (mercAlive()) mercHp else 0},m=${if (mercAlive()) mercMaxHp else 0}," +
         "d=${if (mercAlive()) mercDmg else 0},x=${if (mercCrossed) 1 else 0}")
+        // v4.79：尾部大地图段（parts[51]：在地窟,地标掩码,采集掩码,营地已休,地窟通关数）
+        // ——存档版本不升（仍 v14）：51 段旧档无此段，deserialize 缺省全零（零迁移）；
+        // 原野物件位置不入档，读档按 WorldLogic 确定性布局重算。
+        sb.append(';').append("${if (worldInCave) 1 else 0},$worldLandmarkMask,$worldGatherMask," +
+            "${if (worldCampRested) 1 else 0},$worldCavesCleared")
         return sb.toString()
     }
 
@@ -13154,7 +13344,7 @@ return "$name 已离队。"
                 // v2.9：模式上限按存档版本分档——v9 只到无尽(1)、v10–v13 到每日(2)、v14 放行连战(3)
                 // v4.0：v14 上限放行远征(4)——远征档只可能由 v4.0 起的构建写出，仍是 v14 格式
                 // v4.9：v14 上限再放行每周(5)——每周档只可能由 v4.9 起的构建写出，旧档不误伤
-                val modeCap = when (parts[0]) { "v9" -> 1; "v14" -> 5; else -> 2 }
+                val modeCap = when (parts[0]) { "v9" -> 1; "v14" -> 6; else -> 2 }   // v4.79：v14 放行大地图(6)
                 if (nMode !in 0..modeCap) bad()
             }
             // v2.9：连战段（v14 尾部 parts[24]：轮次,已杀 Boss 数,间歇标志）须在解析怪物
@@ -13340,6 +13530,24 @@ return "$name 已离队。"
                 if (nMode != MODE_ABYSS &&
                     (nExpShards != 0 || nExpTier != 0 || nExpLastChoice != 0 || nExpWithdrawn)) bad()
             }
+            // v4.79：大地图段（parts[51]）——51 段旧档缺省全零；越界/非大地图带
+            // 非零世界量 = 自相矛盾判损坏（同远征段口径）。
+            var nWorldInCave = false; var nWorldLandmarkMask = 0; var nWorldGatherMask = 0
+            var nWorldCampRested = false; var nWorldCaves = 0
+            if (parts[0] == "v14" && parts.size > 51 && parts[51].isNotEmpty()) {
+                val wf = parts[51].split(",")
+                if (wf.size < 5) bad()
+                val wc = wf[0].toInt(); if (wc !in 0..1) bad()
+                nWorldInCave = wc == 1
+                nWorldLandmarkMask = wf[1].toInt(); if (nWorldLandmarkMask !in 0..7) bad()
+                nWorldGatherMask = wf[2].toInt(); if (nWorldGatherMask !in 0..63) bad()
+                val wr = wf[3].toInt(); if (wr !in 0..1) bad()
+                nWorldCampRested = wr == 1
+                nWorldCaves = wf[4].toInt(); if (nWorldCaves !in 0..9999) bad()
+                if (nMode != MODE_WORLD &&
+                    (nWorldInCave || nWorldLandmarkMask != 0 || nWorldGatherMask != 0 ||
+                        nWorldCampRested || nWorldCaves != 0)) bad()
+            }
             // v2.4：试炼段（v11 尾部 parts[20]：trialActive,trialNext,trialStairsX,trialStairsY）
             // 须在解析怪物之前定下 trialActive——makeMonster 的试炼乘区靠它复现 maxHp/atk；
             // v4–v10 旧档无此段 → 默认非试炼、无试炼门（与旧版行为一致）
@@ -13378,7 +13586,7 @@ return "$name 已离队。"
             }
             val nFloor = parts[1].toInt()
             // 主线档层数 1..MAX_FLOOR；无尽/远征档只设宽松卫生上限（防损坏数据造出天文层数），无玩法上限
-            if (if (nMode == MODE_ENDLESS || nMode == MODE_ABYSS) nFloor !in 1..9999 else nFloor !in 1..MAX_FLOOR) bad()
+            if (if (nMode == MODE_ENDLESS || nMode == MODE_ABYSS || nMode == MODE_WORLD) nFloor !in 1..9999 else nFloor !in 1..MAX_FLOOR) bad()
             floor = nFloor
             // v1.8.2：难度段（v6/v7 尾部 parts[15]）须在解析怪物（parts[7]）之前定下来；
             // v4/v5 旧档无此段 → 默认普通。越界判损坏（与 P2 两段式校验一致）。
@@ -14133,6 +14341,13 @@ return "$name 已离队。"
             impBlessingRun = nImpBlessingRun; questDeliveryFor = nQuestDeliveryFor
             watcherMet = nWatcherMet; watcherMeetings = nWatcherMeetings   // v3.27：岑望状态落定（无此段旧档为默认）
             expShards = nExpShards; expTier = nExpTier   // v4.0：远征状态落定（无此段旧档为默认）
+            // v4.79：大地图状态落定；原野物件位置按确定性布局重算（地窟中不重算）
+            worldInCave = nWorldInCave; worldLandmarkMask = nWorldLandmarkMask
+            worldGatherMask = nWorldGatherMask; worldCampRested = nWorldCampRested
+            worldCavesCleared = nWorldCaves
+            worldLayout = if (mode == MODE_WORLD && !worldInCave)
+                WorldLogic.layout(runSeed, floor) else null
+            worldCampAway = true; worldCaveAway = true
             expLastChoiceFloor = nExpLastChoice; expWithdrawn = nExpWithdrawn
             floorRevealed = nFloorRevealed
             impReX = nImpReX; impReY = nImpReY; impReCell = nImpReCell
@@ -14260,6 +14475,9 @@ return "$name 已离队。"
             log.clear(); logCounts.clear()
             if (challengeFailedOnLoad) say("⏳ 挑战中途读档——按挑战失败结算，门已解锁、无奖励。")
             if (mode == MODE_RUSH) say("继续连战——第 $rushRound 轮。")
+            else if (mode == MODE_WORLD) say(
+                if (worldInCave) "继续探索——地窟第 $floor 层，楼梯通向原野。"
+                else "继续探索——临渊原野 · 区域等级 $floor。")
             else say("继续冒险——地牢第 $floor 层。")
             true
         } catch (e: Exception) {
@@ -15453,11 +15671,14 @@ object ObjectiveLogic {
     fun objectiveText(
         rush: Boolean, bossFloor: Boolean, roomType: Int, roomCleared: Boolean,
         visited: Int, total: Int, exitVisited: Boolean, questShort: String,
-        hpFrac: Float, potions: Int, challengeActive: Boolean
+        hpFrac: Float, potions: Int, challengeActive: Boolean,
+        world: Boolean = false, worldInCave: Boolean = false   // v4.79：大地图目标文案
     ): String {
         val main = when {
             challengeActive -> "限时清房！"
             rush -> "击败本轮 Boss"
+            world && !worldInCave -> "采集探访地标，北边地窟通关升区域"
+            world && roomType == Game.RT_EXIT && roomCleared -> "踩楼梯返回原野"
             (roomType == Game.RT_COMBAT || roomType == Game.RT_ELITE) && !roomCleared ->
                 "清掉本房怪，门才会开"
             roomType == Game.RT_EXIT && roomCleared -> "踩楼梯下楼"
@@ -15468,7 +15689,7 @@ object ObjectiveLogic {
         val sb = StringBuilder()
         if (hpFrac in 0.01f..LOW_HP_FRAC && potions > 0) sb.append("⚠血低喝药 · ")
         sb.append("目标：").append(main)
-        if (!rush && total > 0) sb.append(" · 探索 ").append(visited).append('/').append(total)
+        if (!rush && !world && total > 0) sb.append(" · 探索 ").append(visited).append('/').append(total)
         if (questShort.isNotEmpty()) sb.append(" · ").append(questShort)
         return sb.toString()
     }
