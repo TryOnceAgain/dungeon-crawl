@@ -106,4 +106,48 @@ object AudioLogic {
         }
         else -> 1f
     }
+
+    // ---- v4.81 音效/打击感二期（纯反馈，零玩法数值；复用既有合成资源、变调分层）----
+    // 审计缺口：v4.80 专属机制触发只有飘字+粒子无专属音；击杀音普通/精英/Boss
+    // 同一声 die 不分档；低血只有红晕无听觉提示；同名节流全事件统一 50ms，
+    // 高频 hit 被吞、武器开火反而可叠。以下全部纯函数 JVM 可测。
+
+    /** 专属机制音色层：每角色一种既有资源 + 固定变调（不走随机变调，身份可辨）。
+     *  下标=角色号（骑士/游侠/法师/刺客/唤魂者/炼金术士/机械师），越界回退 hit。 */
+    private val SIG_SFX = arrayOf("hitheavy", "wpn_bow", "wpn_thunder", "wpn_moonblade",
+        "skill", "wpn_blast", "wpn_charge")
+    private val SIG_RATE = floatArrayOf(0.82f, 1.18f, 1.12f, 1.25f, 0.90f, 0.90f, 1.10f)
+    fun signatureSfx(character: Int): String = SIG_SFX.getOrElse(character) { "hit" }
+    fun signatureRate(character: Int): Float = SIG_RATE.getOrElse(character) { 1f }
+
+    /** 击杀音分档变调：普通 die 原调 / 精英压低 0.85 / Boss 再压 0.68（体量感随档走，
+     *  与顿帧 0.03/0.07/0.12、消散特效分档同序）。精英/Boss 另在 Game 侧叠一层。 */
+    fun killRate(isBoss: Boolean, elite: Boolean): Float = when {
+        isBoss -> 0.68f
+        elite -> 0.85f
+        else -> 1f
+    }
+
+    /** 同名节流分级（ms，替代统一 50）：高频小音 hit/coin/click 放宽到 30-35 让
+     *  多段命中与金币阶梯听得见（优先级 1 最低、12 流上限兜底防爆音）；武器开火
+     *  收紧到 55 防散射/连发同音叠成一团；大事件 30 保第二次触发不被吞；余 50。 */
+    fun throttleMs(name: String): Long = when {
+        name == "hit" -> 35L
+        name == "coin" || name == "click" -> 30L
+        name.startsWith("wpn_") || name == "shoot" || name == "swing" -> 55L
+        name == "hurt" || name == "boss" || name == "victory" ||
+            name == "levelup" || name == "explosion" -> 30L
+        else -> 50L
+    }
+
+    /** 低血心跳间隔（ms）：血量 ≤15% 每 700ms、≤25% 每 1000ms、其余 0=不响。
+     *  与低血红晕（30% 线）错开一档：红晕先警告、心跳后催命，不双重轰炸。 */
+    fun heartbeatIntervalMs(hpFrac: Float): Long = when {
+        hpFrac <= 0f -> 0L
+        hpFrac <= 0.15f -> 700L
+        hpFrac <= 0.25f -> 1000L
+        else -> 0L
+    }
+    const val HEARTBEAT_SFX = "hitheavy"   // 低调 0.5 变调作闷鼓，不借 hurt 免误读成受击
+    const val HEARTBEAT_RATE = 0.5f
 }

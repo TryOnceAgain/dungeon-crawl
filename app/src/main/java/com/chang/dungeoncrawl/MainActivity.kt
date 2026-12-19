@@ -272,7 +272,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) { "(快照失败)" }
         }
         Sfx.init(this)
-        game.sfxHook = { name -> Sfx.play(name) }
+        game.sfxHook = { name, rate -> Sfx.play(name, rate) }   // v4.81 定向变调透传
         // v2.5：试炼层完成钩子——Game 在 descend 结算试炼犒赏时触发，成就计数在此累计
         game.trialClearHook = { onTrialFloorCleared() }
         // v3.4：下楼钩子——Game 每次成功下楼触发，战绩「总下楼层」在此累计

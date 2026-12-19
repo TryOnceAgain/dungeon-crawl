@@ -40,7 +40,6 @@ object Sfx {
         // v4.51：补三缺音（shoot 此前无资源一直静默；爆炸/连击此前借 hitheavy/levelup）
         "shoot" to "sfx_shoot", "explosion" to "sfx_explosion", "combo" to "sfx_combo"
     )
-    private const val THROTTLE_MS = 50L
     private const val MUSIC_VOLUME = 0.32f
     private const val SFX_BASE_VOLUME = 0.9f   // v2.3 前 play() 写死的 0.9，抽为总线基线
 
@@ -219,16 +218,23 @@ object Sfx {
         } catch (e: Exception) { }
     }
 
-    fun play(name: String) {
+    /** v4.81：rateMul≠1 时为定向变调（专属机制/击杀分档/低血心跳），精确采用、
+     *  不叠随机变调保身份；rateMul=1 走原口径（金币阶梯/随机变调/原调）。 */
+    fun play(name: String, rateMul: Float = 1f) {
         if (!sfxEnabled) return
         val p = pool ?: return
         val id = soundIds[name] ?: return
         val now = SystemClock.uptimeMillis()
-        if (now - (lastPlayMs[name] ?: 0L) < THROTTLE_MS) return
-        lastPlayMs[name] = now
+        // v4.81：同名节流分级（AudioLogic.throttleMs，替代统一 50ms）；
+        // 审查 P2 修：定向变调（rateMul≠1）用独立节流键——专属音与自家武器开火音
+        // 同名（如游侠 wpn_bow）不再互吞，低血心跳 hitheavy×0.5 也不与真实重击争流
+        val throttleKey = if (rateMul != 1f) "$name@$rateMul" else name
+        if (now - (lastPlayMs[throttleKey] ?: 0L) < AudioLogic.throttleMs(name)) return
+        lastPlayMs[throttleKey] = now
         val g = sfxGain()
         // v4.51：金币连拾阶梯优先于随机变调；其余高频重复音 ±5% 变调抗疲劳
         val rate = when {
+            rateMul != 1f -> rateMul.coerceIn(0.5f, 2f)
             name == "coin" -> {
                 coinStep = if (now - lastCoinMs <= AudioLogic.COIN_LADDER_WINDOW_MS)
                     minOf(coinStep + 1, AudioLogic.COIN_LADDER_MAX) else 0

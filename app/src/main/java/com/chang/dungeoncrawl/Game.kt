@@ -1599,6 +1599,15 @@ class Game(seed: Long = System.nanoTime()) {
             else if (maxHp > 0 && dmg * 4 >= maxHp) DMG_TIER_HEAVY
             else DMG_TIER_NORMAL
 
+        /** v4.81：伤害飘字文案（纯函数）：致命一击加 ☠ 前缀与普通/暴击区分，
+         *  扫一眼知道这发收了头；非致命与旧版逐字一致。 */
+        fun damageFloaterText(dmg: Int, crit: Boolean, killed: Boolean): String = when {
+            crit && killed -> "暴击☠$dmg"
+            crit -> "暴击 $dmg"
+            killed -> "☠$dmg"
+            else -> dmg.toString()
+        }
+
         // ---- v4.28：打击感反馈层 + 像素密度统一（纯表现，绝不参与结算/RNG）----
         // 审计结论：顿帧/震屏/闪白/击退/飘字分档/Fx 命中帧本就有，但闪白仅
         // 0.09s 圆罩、飘字匀速上飘无弹跳、击杀无爆散方向感、金币无飞入、
@@ -4239,6 +4248,7 @@ class Game(seed: Long = System.nanoTime()) {
     var skillCastColor = 0xFF9FD8FF.toInt()
     var bossPhaseT = 0f
     var bossPhaseX = 0f; var bossPhaseY = 0f
+    var heartbeatT = 0f   // v4.81 低血心跳计时（瞬时量不入档）
 
     // v3.20：本局战斗统计（结算页「本局战斗」数据行）——总输出/总承伤/最高单次，
     // 只在 damageMonster / damagePlayer / hurtDirectly 三个结算漏斗里累加。瞬时量，
@@ -4538,8 +4548,9 @@ class Game(seed: Long = System.nanoTime()) {
 
     // ---- 音效事件（v1.7.8）：Game 只报事件名，播放由 MainActivity 注入 Sfx；
     // Game 不依赖任何 Android 音频类，钩子为空时静默。节流在 Sfx 侧统一做。 ----
-    var sfxHook: ((String) -> Unit)? = null
-    fun sfx(name: String) { sfxHook?.invoke(name) }
+    var sfxHook: ((String, Float) -> Unit)? = null
+    /** v4.81：rate 为定向变调（1=原口径）；纯表现，不进存档/不碰 RNG。 */
+    fun sfx(name: String, rate: Float = 1f) { sfxHook?.invoke(name, rate) }
     private var lastLockCell = -1   // Boss 房锁门瞬间播登场音效用
 
     fun tile(x: Int, y: Int): Int = if (x in 0 until W && y in 0 until H) tiles[y * W + x] else 0
@@ -6903,6 +6914,16 @@ class Game(seed: Long = System.nanoTime()) {
             if (real >= 2) floaters.add(FloatText(fx, fy - 0.75f, 0.6f, "+$real", 0xFF7BE382.toInt(), false))
         }
         calmT += dt
+        // v4.81：低血心跳（≤25% 血，间隔随血量分档；只响音不改任何数值，
+        // 暂停/非 PLAYING 不走此处、死亡 hp<=0 间隔为 0 自动停）
+        val hbMs = AudioLogic.heartbeatIntervalMs(if (maxHp > 0) hp.toFloat() / maxHp else 1f)
+        if (hbMs > 0L) {
+            heartbeatT += dt
+            if (heartbeatT * 1000f >= hbMs) {
+                heartbeatT = 0f
+                sfx(AudioLogic.HEARTBEAT_SFX, AudioLogic.HEARTBEAT_RATE)
+            }
+        } else heartbeatT = 0f
         updateMeteors(dt)
         updateFlasks(dt)   // v3.23：炼金瓶推进/引爆
         updateAbyssCircles(dt)   // v3.24：深渊法阵推进/爆发
@@ -8093,8 +8114,10 @@ class Game(seed: Long = System.nanoTime()) {
      * 重击/暴击/Boss 受击沿用旧口径独立成字（金字大号）。合并只改已生成飘字的
      * 文本与档位，不碰任何结算数值。
      */
-    private fun addDamageFloater(m: Monster, dmg: Int, crit: Boolean, tier: Int) {
-        if (tier == DMG_TIER_NORMAL) {
+    private fun addDamageFloater(m: Monster, dmg: Int, crit: Boolean, tier: Int,
+                                   killed: Boolean = false) {
+        // v4.81：致命一击不并入旧合并飘字（免 ☠ 标记被小字吞掉），独立成字
+        if (tier == DMG_TIER_NORMAL && !killed) {
             val ex = floaters.firstOrNull {
                 it.mergeId == m.id && it.tier == DMG_TIER_NORMAL && it.life > 0.45f
             }
@@ -8117,9 +8140,9 @@ class Game(seed: Long = System.nanoTime()) {
             m.isBoss -> 0xFFFFD75E.toInt()
             else -> 0xFFFFFFFF.toInt()
         }
-        val f = FloatText(m.fx, m.fy - m.radius - 0.25f, 0.7f,
-            if (crit) "暴击 $dmg" else dmg.toString(), color,
-            crit || tier == DMG_TIER_HEAVY || m.isBoss, tier)
+        val f = FloatText(m.fx, m.fy - m.radius - 0.25f, if (killed) 0.95f else 0.7f,
+            damageFloaterText(dmg, crit, killed), color,
+            crit || tier == DMG_TIER_HEAVY || m.isBoss || killed, tier)
         if (tier == DMG_TIER_NORMAL) f.mergeId = m.id
         floaters.add(f)
     }
@@ -8248,7 +8271,10 @@ class Game(seed: Long = System.nanoTime()) {
         m.flashT = if (crit || tier == DMG_TIER_HEAVY) HIT_FLASH_CRIT else HIT_FLASH_TIME
         m.kbx += cos(fromAngle) * kbPower
         m.kby += sin(fromAngle) * kbPower
-        addDamageFloater(m, dmg, crit, tier)
+        addDamageFloater(m, dmg, crit, tier, killed = m.hp <= 0)
+        // v4.81：专属机制音色层（致命触发也响——applySignature 只在目标存活时落
+        // 状态效果，音效在此与命中音同点叠播，每角色固定音色+变调）
+        if (sigTrigger) sfx(AudioLogic.signatureSfx(character), AudioLogic.signatureRate(character))
         spawnBurst(m.fx, m.fy, fromAngle,
             if (crit) 0xFFFFD75E.toInt() else MON_COLORS[m.type],
             when { crit -> 12; tier == DMG_TIER_HEAVY -> 8; else -> 5 },
@@ -8739,7 +8765,10 @@ class Game(seed: Long = System.nanoTime()) {
         }
         onQuestKill()   // v1.13：罗安委托计数（达成自动结算）
         if (!m.isBoss && m.elite) onQuestEliteKill()   // v3.27：岑望·猎手委托计数（与 eliteKills 同口径）
-        sfx("die")
+        // v4.81：击杀音分档（die 变调随普通/精英/Boss 压低；精英叠低重击、
+        // Boss 叠 boss sting，与顿帧/消散分档同序）
+        sfx("die", AudioLogic.killRate(m.isBoss, m.elite))
+        if (m.isBoss) sfx("boss", 0.9f) else if (m.elite) sfx("hitheavy", 0.8f)
         if (m.elite || m.isBoss) spawnFx(FxSpecs.FX_DISINTEGRATE, m.fx, m.fy, worldW = if (m.isBoss) 4.4f else 2.9f)
         else spawnFx(FxSpecs.FX_POOF, m.fx, m.fy)
         val gained = addGold(m.gold)
