@@ -1,6 +1,6 @@
 # 版本号唯一来源。改版本只改这里：build.sh 构建时读取本文件注入 APK。
-versionName=4.87.0
-versionCode=152
+versionName=4.88.0
+versionCode=153
 minSdk=26
 targetSdk=36
 # compileSdk 不在这里：build.sh 的 ANDROID_JAR 指向 android-36（v4.74 商店就绪）。

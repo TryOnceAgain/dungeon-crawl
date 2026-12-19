@@ -451,10 +451,11 @@ class Game(seed: Long = System.nanoTime()) {
         const val MODE_ABYSS = 4   // v4.0：深渊远征（无尽下潜 + 远征残响存入/深入抉择）
         const val MODE_WEEKLY = 5  // v4.9：每周挑战（ISO 周种子 + 周规则，20 层、难度固定普通）
         const val MODE_WORLD = 6   // v4.79：大地图探索（开放原野/地标/采集/营地传送/地窟双向，独立存档槽）
-        val MODE_NAMES = arrayOf("主线", "无尽", "每日挑战", "Boss 连战", "深渊远征", "每周挑战", "大地图探索")
+        const val MODE_ARENA = 7   // v4.88：竞技场模式（波次生存：怪群/精英/每5波Boss，独立存档槽+本地榜）
+        val MODE_NAMES = arrayOf("主线", "无尽", "每日挑战", "Boss 连战", "深渊远征", "每周挑战", "大地图探索", "竞技场")
         // v4.18：显式断行——旧版单行长串在 3 列卡里中途折行（「无限下潜 · 拼最/深层」），
         // 改两行均衡排布（仅开始页模式卡消费此表）
-        val MODE_DESC = arrayOf("20 层\n通关结局", "无限下潜\n拼最深层", "今日种子\n全员同局", "单层竞技场\n连战 Boss", "存入撤离\n或深入翻倍", "本周规则\n同周同局", "开放原野\n采集地窟")
+        val MODE_DESC = arrayOf("20 层\n通关结局", "无限下潜\n拼最深层", "今日种子\n全员同局", "单层竞技场\n连战 Boss", "存入撤离\n或深入翻倍", "本周规则\n同周同局", "开放原野\n采集地窟", "波次生存\n拼最高波")
 
         /** v2.2：每日挑战种子 = 当地日期 yyyyMMdd 的数值（如 2026-11-30 → 20261130）。 */
         fun dailySeedFor(year: Int, month: Int, day: Int): Long =
@@ -515,7 +516,7 @@ class Game(seed: Long = System.nanoTime()) {
          *  加权和 mod 256，抄错一位大概率检出，解码端再叠版本/参数范围/填充位校验。 */
         fun encodeSeedCode(seed: Long, mode: Int, diff: Int, char: Int, ng: Int): String {
             val b = ByteArray(12)
-            if (mode == MODE_ABYSS || mode == MODE_WEEKLY || mode == MODE_WORLD) {
+            if (mode == MODE_ABYSS || mode == MODE_WEEKLY || mode == MODE_WORLD || mode == MODE_ARENA) {
                 b[0] = SEED_CODE_VER2.toByte()
                 b[1] = ((mode and 7) or ((diff and 3) shl 3) or ((char and 7) shl 5)).toByte()
             } else {
@@ -597,8 +598,8 @@ class Game(seed: Long = System.nanoTime()) {
         /** 七榜 prefs 键与榜名（下标同序）：主线最深层（总榜、不分难度）/ 无尽最深层 /
          *  连战最高轮 / 单局击杀最高（全模式）/ 单局残响最高（全模式，取结算实发量）/
          *  远征最深层 / 周挑战最深层（v4.9 追加第七榜，不并入每日——每日无专属榜）。 */
-        val HOF_KEYS = arrayOf("hof_story_floor", "hof_endless_floor", "hof_rush_round", "hof_kills", "hof_shards", "hof_abyss_floor", "hof_weekly_floor")
-        val HOF_LABELS = arrayOf("主线最深层", "无尽最深层", "连战最高轮", "单局击杀最高", "单局残响最高", "远征最深层", "周挑战最深层")
+        val HOF_KEYS = arrayOf("hof_story_floor", "hof_endless_floor", "hof_rush_round", "hof_kills", "hof_shards", "hof_abyss_floor", "hof_weekly_floor", "hof_arena_wave")
+        val HOF_LABELS = arrayOf("主线最深层", "无尽最深层", "连战最高轮", "单局击杀最高", "单局残响最高", "远征最深层", "周挑战最深层", "竞技场最高波")
 
         /** 名人堂条目编码："值|角色|日期|种子局0/1"（单键一条，读写收口在此）。
          *  v3.26：尾加第 5 字段 = 契约 id——仅带契约的条目才写（无契约条目与旧版
@@ -2566,6 +2567,10 @@ class Game(seed: Long = System.nanoTime()) {
          *  v3.2：噩梦乘区与 shardsForRun 共用 diffShardsMul，连战同口径。 */
         fun shardsForRush(bosses: Int, kills: Int, diff: Int = DIFF_NORMAL): Int =
             ((bosses * RUSH_SHARDS_PER_BOSS + kills / 5) * diffShardsMul(diff)).roundToInt()
+        /** v4.88：竞技场残响公式——到达波次 ×2 + 击杀 ÷5（击杀项与连战/通用
+         *  同口径；波次项低于连战 Boss×15，波间另有金币/回血/天赋回报）。 */
+        fun shardsForArena(wave: Int, kills: Int, diff: Int = DIFF_NORMAL): Int =
+            ((wave.coerceAtLeast(0) * ArenaLogic.SHARDS_PER_WAVE + kills / 5) * diffShardsMul(diff)).roundToInt()
         /** v4.53：残响难度乘区收口 DifficultyLogic（困难 1.0→1.15 / 噩梦 1.5→1.7，
          *  简单/普通逐值不变；连战同口径）。 */
         fun diffShardsMul(diff: Int): Float = DifficultyLogic.shards(diff)
@@ -2854,6 +2859,7 @@ class Game(seed: Long = System.nanoTime()) {
                           maxCombo: Int, kills: Int, elapsedMs: Long): Int {
             val depthFrac = when (mode) {
                 MODE_RUSH -> (floorOrRound / 15f).coerceIn(0f, 1f)
+                MODE_ARENA -> (floorOrRound / 12f).coerceIn(0f, 1f)   // v4.88：竞技场波次/12 封顶
                 MODE_ENDLESS, MODE_ABYSS -> (floorOrRound / 30f).coerceIn(0f, 1f)
                 else -> (floorOrRound / 20f).coerceIn(0f, 1f)
             }
@@ -3519,6 +3525,7 @@ class Game(seed: Long = System.nanoTime()) {
     fun isExpedition(): Boolean = mode == MODE_ABYSS
     fun isWeekly(): Boolean = mode == MODE_WEEKLY
     fun isWorld(): Boolean = mode == MODE_WORLD   // v4.79：大地图探索
+    fun isArena(): Boolean = mode == MODE_ARENA   // v4.88：竞技场波次生存
 
     /** v4.9：本局每周规则 id（非每周局恒 -1）——由 runSeed 的周序现算，
      *  生成/读档复现/结算共用同一口径，不另存字段。 */
@@ -3616,6 +3623,9 @@ class Game(seed: Long = System.nanoTime()) {
     var rushBuffPending = RUSH_BUFF_NONE   // 间歇已购、待下一轮生效的增益（非间歇恒 NONE，存档一致性据此校验）
     var rushShopBathUsed = false           // 本间歇圣光沐浴已购（限 1 次）
     var rushShopModsBought = 0             // 本间歇已购改装件数（限 RUSH_SHOP_MOD_LIMIT 件）
+    // ---- v4.88：竞技场状态（入存档尾段 parts[55]；非竞技场局恒 wave=1/非间歇） ----
+    var arenaWave = 1                      // 当前波次（正在打的这一波，1 起）
+    var arenaIntermission = false          // 波间间歇：本波已清、奖励 draft 未结清、下一波未刷
     // ---- v4.79：大地图探索状态（floor 复用为区域等级 tier；入存档尾段 parts[51]）----
     var worldInCave = false                // true=在地窟地牢层，false=在开放原野
     var worldLandmarkMask = 0              // 本 tier 已首访地标掩码（bit=地标下标，换 tier 清零）
@@ -3641,8 +3651,11 @@ class Game(seed: Long = System.nanoTime()) {
      * 连战模式 = 8 + 轮次×2。makeMonster / Boss 锚点缩放 / 掉落掷点改读此值，
      * 让竞技场里 floor 恒 1 的局也能按轮次长强度，且不另起第二套缩放公式。
      */
-    fun effFloor(): Int =
-        if (isRush()) RUSH_EFF_FLOOR_BASE + rushRound * RUSH_EFF_FLOOR_PER_ROUND else floor
+    fun effFloor(): Int = when {
+        isRush() -> RUSH_EFF_FLOOR_BASE + rushRound * RUSH_EFF_FLOOR_PER_ROUND
+        isArena() -> ArenaLogic.effFloor(arenaWave)   // v4.88：波次即等效层
+        else -> floor
+    }
     /** 连战 Boss 轮换：奇数轮食人魔、偶数轮魔王（与 bossTypeAt 的 10/20 层轮换同口径）。 */
     // v3.24：连战轮换三 Boss——每 3 轮深渊守望者，其余奇数轮食人魔/偶数轮魔王；
     // 旧锚点轮（1 食人魔/2 魔王/5 食人魔/10 魔王）逐值不变，新 Boss 首登轮 3（等效层 14）
@@ -4721,15 +4734,19 @@ class Game(seed: Long = System.nanoTime()) {
     fun posterData(nowMs: Long = System.currentTimeMillis()): Pair<String, List<String>> {
         val victory = state == STATE_VICTORY
         val grade = runGrade(victory || (isExpedition() && expWithdrawn), mode,
-            if (isRush()) rushRound else floor, maxCombo, kills, runElapsedMs(nowMs))
+            when { isRush() -> rushRound; isArena() -> arenaWave; else -> floor },
+            maxCombo, kills, runElapsedMs(nowMs))
         val title = (when {
             isExpedition() && expWithdrawn -> "🌑 远征归来"
             isExpedition() -> "🌑 远征终结"
             victory -> "🎉 通关！"
             else -> "💀 你倒下了"
         }) + " · $grade 级"
-        val depth = if (isRush()) "撑到第 $rushRound 轮 · 击杀 Boss $rushBosses 只"
-            else "到达第 $floor 层" + if (victory && !isExpedition()) " · 击杀魔王" else ""
+        val depth = when {
+            isRush() -> "撑到第 $rushRound 轮 · 击杀 Boss $rushBosses 只"
+            isArena() -> "撑到第 $arenaWave 波 · 击杀 $kills 只"
+            else -> "到达第 $floor 层" + if (victory && !isExpedition()) " · 击杀魔王" else ""
+        }
         val sec = runElapsedMs(nowMs) / 1000
         val lines = ArrayList<String>()
         lines += "${CHAR_NAMES[character]} · ${MODE_NAMES[mode]} · ${DIFF_NAMES[difficulty]}" +
@@ -4907,6 +4924,7 @@ class Game(seed: Long = System.nanoTime()) {
         // v3.12：轮间商店整局重置（增益/限购计数不跨局）
         rushBuffActive = RUSH_BUFF_NONE; rushBuffPending = RUSH_BUFF_NONE
         rushShopBathUsed = false; rushShopModsBought = 0
+        arenaWave = 1; arenaIntermission = false   // v4.88：竞技场整局重置
         // v4.0：远征状态整局重置（未存残响/倍率档/抉择落定层/撤离标志全归零）
         expShards = 0; expTier = 0; expLastChoiceFloor = 0; expWithdrawn = false
         // v4.79：大地图状态整局重置（原野/地标/采集/营地/地窟计数全归零）
@@ -4929,6 +4947,11 @@ class Game(seed: Long = System.nanoTime()) {
             generateRushArena()
             spawnRushBoss()
             say("Boss 连战：第 1 轮！击溃一只只 Boss，看看你能撑到第几轮。")
+        } else if (isArena()) {
+            // v4.88：竞技场开局——复用连战竞技场生成，刷第 1 波怪群
+            generateRushArena()
+            spawnArenaWave()
+            say("竞技场：第 1 波！清完一波选一份奖励，每 ${ArenaLogic.BOSS_EVERY} 波有 Boss——看看你能撑到第几波。")
         } else if (isWorld()) {
             // v4.79：大地图开局——落在原野营地旁，不走地牢层生成
             generateWorldMap()
@@ -5010,7 +5033,7 @@ class Game(seed: Long = System.nanoTime()) {
             // v2.9：连战间歇奖励不许凭空消失——天赋池抽空时改发兜底三选一
             // （金币袋/药水箱/圣光沐浴，伪 id 由 resolveTalent 分流结算）；
             // 其它情况（普通升级 draft 抽空）维持旧口径：欠账直接清零。
-            if (isRush() && rushIntermission) {
+            if ((isRush() && rushIntermission) || (isArena() && arenaIntermission)) {
                 eventTalents = arrayListOf(RUSH_CARD_GOLD, RUSH_CARD_POTION, RUSH_CARD_HEAL)
                 draftRerollCount = 0   // v4.3：新一张 draft 重抽计价重置（兜底卡本身不可重抽/封印）
                 pendingEvent = EV_TALENT_DRAFT
@@ -5069,7 +5092,7 @@ class Game(seed: Long = System.nanoTime()) {
         say("🚫 封印天赋【${TALENT_NAMES[id]}】——本局不再出现（剩 ${sealsLeft()} 次）")
         sfx("click")
         if (picks.isEmpty()) {
-            if (isRush() && rushIntermission) {
+            if ((isRush() && rushIntermission) || (isArena() && arenaIntermission)) {
                 eventTalents = arrayListOf(RUSH_CARD_GOLD, RUSH_CARD_POTION, RUSH_CARD_HEAL)
             } else {
                 pendingDrafts = max(0, pendingDrafts - 1)
@@ -5077,7 +5100,7 @@ class Game(seed: Long = System.nanoTime()) {
                 pendingEvent = EV_NONE
                 paused = false
                 startDraftIfNeeded()
-                startNextRushRoundIfReady()
+                startNextRushRoundIfReady(); startNextArenaWaveIfReady()
             }
         }
         return true
@@ -5103,7 +5126,7 @@ class Game(seed: Long = System.nanoTime()) {
             pendingEvent = EV_NONE
             paused = false
             startDraftIfNeeded()
-            startNextRushRoundIfReady()
+            startNextRushRoundIfReady(); startNextArenaWaveIfReady()
             return
         }
         val bondIdx = TALENT_BOND[id]              // v3.13：入表前先记该系羁绊状态（判「刚好集齐」）；v4.8 专属为 -1
@@ -5127,7 +5150,7 @@ class Game(seed: Long = System.nanoTime()) {
         // 连升多级时接着开下一轮 draft
         startDraftIfNeeded()
         // v2.9：连战间歇的奖励 draft 全部结清 → 开下一轮（普通模式此调用恒为空转）
-        startNextRushRoundIfReady()
+        startNextRushRoundIfReady(); startNextArenaWaveIfReady()
     }
 
     /**
@@ -5643,6 +5666,104 @@ class Game(seed: Long = System.nanoTime()) {
         rushRound++
         spawnRushBoss()
         say("第 $rushRound 轮——${MON_NAMES[rushBossType(rushRound)]}来了！")   // v3.24：播报改按名册通用（三 Boss 轮换）
+    }
+
+    /**
+     * v4.88：刷当前竞技场波次。普通波怪群（精英数按 ArenaLogic，种类走
+     * pickMonsterType/pickEliteType 战斗流、强度走 effFloor=波次现行漏斗）；
+     * Boss 波 = Boss（轮换同连战 rushBossType(波/5)）+ 随从。落点取竞技场
+     * 固定环位（避柱/避重叠/离玩家 >3 格），全失败时扫描兜底——绝不刷 0 只
+     * 卡死波次（同挑战房落位兜底口径）。
+     */
+    private fun spawnArenaWave() {
+        val spots = arrayOf(
+            intArrayOf(8, 6), intArrayOf(24, 6), intArrayOf(8, 13), intArrayOf(24, 13),
+            intArrayOf(16, 8), intArrayOf(6, 9), intArrayOf(26, 9), intArrayOf(12, 5),
+            intArrayOf(20, 5), intArrayOf(16, 16), intArrayOf(10, 18), intArrayOf(22, 18))
+        var spotIdx = 0
+        fun nextSpot(): Pair<Float, Float> {
+            while (spotIdx < spots.size) {
+                val (sx, sy) = spots[spotIdx++]
+                if (tile(sx, sy) == T_FLOOR &&
+                    monsters.none { it.fx.toInt() == sx && it.fy.toInt() == sy } &&
+                    hypot(sx + 0.5f - fx, sy + 0.5f - fy) > 3f)
+                    return (sx + 0.5f) to (sy + 0.5f)
+            }
+            for (yy in 2 until H - 2) for (xx in 2 until W - 2) {
+                if (tile(xx, yy) == T_FLOOR &&
+                    monsters.none { it.fx.toInt() == xx && it.fy.toInt() == yy } &&
+                    hypot(xx + 0.5f - fx, yy + 0.5f - fy) > 3f)
+                    return (xx + 0.5f) to (yy + 0.5f)
+            }
+            // v4.88 审查P2：兜底落点错开 Boss 本体格，防随从叠格
+            return (rushBossSpawnX() + 2f) to (rushBossSpawnY() + 2f)
+        }
+        if (ArenaLogic.isBossWave(arenaWave)) {
+            val type = rushBossType(arenaWave / ArenaLogic.BOSS_EVERY)
+            val boss = makeMonster(type, rushBossSpawnX(), rushBossSpawnY(), false)
+            boss.roomCell = 4
+            monsters.add(boss)
+            monsterSeenHook?.invoke(boss.type)
+            sfx("boss")
+            spawnFx(FxSpecs.FX_SLAM, boss.fx, boss.fy)
+            say(StoryText.bossLine(type, 0))
+            repeat(ArenaLogic.bossMinionCount(arenaWave)) {
+                val (mx, my) = nextSpot()
+                val m = makeMonster(pickMonsterType(rnd), mx, my, false, rnd)
+                m.roomCell = 4
+                monsters.add(m)
+                monsterSeenHook?.invoke(m.type)
+                spawnFx(FxSpecs.FX_POOF, m.fx, m.fy)
+            }
+            say("第 $arenaWave 波——Boss 波！${monsters.size} 只怪，撑住！")
+        } else {
+            val count = ArenaLogic.monsterCount(arenaWave)
+            val elites = ArenaLogic.eliteCount(arenaWave)
+            repeat(count) { i ->
+                val elite = i < elites
+                val type = if (elite) pickEliteType(rnd) else pickMonsterType(rnd)
+                val (mx, my) = nextSpot()
+                val m = makeMonster(type, mx, my, elite, rnd)
+                m.roomCell = 4
+                monsters.add(m)
+                monsterSeenHook?.invoke(m.type)
+                spawnFx(FxSpecs.FX_POOF, m.fx, m.fy)
+            }
+            say("第 $arenaWave 波——${monsters.size} 只怪现身" +
+                (if (elites > 0) "（精英 $elites 只）" else "") + "！")
+        }
+    }
+
+    /**
+     * v4.88：竞技场波清判定（killMonster/explodeBomber/回声消散尾部统一调用）：
+     * 场上无怪且非间歇 → 进间歇：回血 15% + 金币犒赏（addGold 漏斗）+
+     * Boss 波药水 +1，欠一次奖励三选一（同连战间歇 draft 通道，池抽空改发
+     * 兜底卡）。敌方残弹走待清标记，间歇选卡不被残弹打死（同连战口径）。
+     */
+    private fun checkArenaWaveCleared() {
+        if (!isArena() || arenaIntermission || state != STATE_PLAYING) return
+        if (monsters.isNotEmpty()) return
+        arenaIntermission = true
+        clearEnemyProjectilesPending = true
+        val heal = (maxHp * ArenaLogic.HEAL_FRAC).roundToInt().coerceAtLeast(1)
+        val realHeal = min(maxHp, hp + heal) - hp
+        hp += realHeal
+        val g = addGold(ArenaLogic.rewardGold(arenaWave))
+        var potionNote = ""
+        if (ArenaLogic.isBossWave(arenaWave) && potions < potionCap()) {
+            potions++; potionNote = "、药水 +1"
+        }
+        pendingDrafts++
+        say("第 $arenaWave 波清完！恢复 $realHeal 点生命、金币 +$g$potionNote。")
+        say("喘口气，选一份奖励，迎战第 ${arenaWave + 1} 波！")
+    }
+
+    /** v4.88：奖励 draft 结清后刷下一波（resolveTalent/seal 链尾调用，同连战）。 */
+    private fun startNextArenaWaveIfReady() {
+        if (!isArena() || !arenaIntermission || pendingEvent != EV_NONE || pendingDrafts > 0) return
+        arenaIntermission = false
+        arenaWave++
+        spawnArenaWave()
     }
 
     /** v1.8：本层 NPC / 咪噜状态重置（每层生成开头调用；整局字段不在此动）。 */
@@ -9027,6 +9148,7 @@ class Game(seed: Long = System.nanoTime()) {
             spawnParticle(m.fx, m.fy, 0xFF7FE3FF.toInt(), 14, 3f)
             say("魔王的回声消散了。")
             checkRoomCleared(m.roomCell)
+            checkArenaWaveCleared()   // v4.88：回声是场上最后一只时同样清波
             return
         }
         // v4.14：复生词缀——首次致死拦截：以 30% 生命复活、词缀位清除（存档天然记录
@@ -9191,11 +9313,13 @@ class Game(seed: Long = System.nanoTime()) {
         // 上面的 Boss 掉落（武器/防具/改装件）已照常发放，build 在间歇里继续长。
         if (isRush() && m.isBoss) { onRushBossDown(m); return }
         if (m.type == M_DEMON) {
-            if (isEndless() || isExpedition() || isWorld()) {
+            if (isEndless() || isExpedition() || isWorld() || isArena()) {
                 // v2.0：无尽模式杀魔王不通关——播报后按普通清房走：出口房清完楼梯照常开放，继续下潜
-                say("魔王倒下了——但裂隙还在下面张着口。")
-                say("裂隙没有尽头……")
+                // v4.88：竞技场 Boss 波魔王同口径不通关，波清判定在此收口
+                if (isArena()) say("魔王倒下了——竞技场里没有终点，只有下一波。")   // v4.88 审查P2
+                else { say("魔王倒下了——但裂隙还在下面张着口。"); say("裂隙没有尽头……") }
                 checkRoomCleared(m.roomCell)
+                checkArenaWaveCleared()
                 return
             }
             sfx("victory")
@@ -9212,6 +9336,7 @@ class Game(seed: Long = System.nanoTime()) {
         // checkRoomCleared 之前，分裂出的小只还占着房间、不误判清房。
         if (m.type == M_SLIME && m.sizeMul >= 0.99f) slimeSplit(m)
         checkRoomCleared(m.roomCell)
+        checkArenaWaveCleared()   // v4.88：分裂/召唤结算后判波清
     }
 
     // ================= v4.5：计时挑战房 =================
@@ -10645,6 +10770,7 @@ class Game(seed: Long = System.nanoTime()) {
         }
         gainXp(m.xp / 2)
         checkRoomCleared(m.roomCell)
+        checkArenaWaveCleared()   // v4.88：自爆清场同样进波间间歇，不卡波
     }
 
     private fun updateProjectiles(dt: Float) {
@@ -13825,6 +13951,12 @@ return "$name 已离队。"
         // 旧档无此段，deserialize 保留读档前 prefs 兜底值（旧局续玩不丢分支）；
         // 旧版读新档忽略本段、回写丢失分支（降级披露，同 parts[53] 口径）。
         sb.append(';').append(petBranch.coerceIn(0, 2))
+        // v4.88：尾部竞技场段（parts[55]：波次,间歇标志）——55 段旧档无此段
+        // 缺省 wave=1/非间歇零迁移；竞技场档恒由本版写出、deserialize 要求
+        // 此段在场且合法，非竞技场带非默认量判损坏。旧版读新档忽略本段、
+        // 回写丢失波次（降级披露，同 parts[53] 口径；旧版模式上限 6 本就
+        // 读不了竞技场档，实际为整档拒绝而非静默错位）。
+        sb.append(';').append("$arenaWave,${if (arenaIntermission) 1 else 0}")
         return sb.toString()
     }
 
@@ -13875,6 +14007,7 @@ return "$name 已离队。"
         val oldTrialNext = trialNext
         val oldMutation = floorMutation   // v2.5：变异乘区同理借用（狂怒层怪物 atk/xp 靠它复现），失败恢复
         val oldRushRound = rushRound   // v2.9：等效层同理借用（连战档 Boss 的 maxHp/atk 靠轮次复现），失败恢复
+        val oldArenaWave = arenaWave   // v4.88：竞技场等效层=波次同理借用，失败恢复
         val oldMode = mode   // v2.9：模式同理借用——effFloor() 读活对象的 mode 判定是否连战，解析怪物前必须先落位 nMode
         val oldNgLevel = ngLevel   // v3.3：NG 乘区同理借用（主线档怪物的 maxHp/atk 靠周目数复现），失败恢复
         val oldFloorCurse = floorCurse   // v3.16：诅咒乘区同理借用（诅咒层怪物的 maxHp/atk 靠它复现），失败恢复
@@ -13893,7 +14026,7 @@ return "$name 已离队。"
                 // v2.9：模式上限按存档版本分档——v9 只到无尽(1)、v10–v13 到每日(2)、v14 放行连战(3)
                 // v4.0：v14 上限放行远征(4)——远征档只可能由 v4.0 起的构建写出，仍是 v14 格式
                 // v4.9：v14 上限再放行每周(5)——每周档只可能由 v4.9 起的构建写出，旧档不误伤
-                val modeCap = when (parts[0]) { "v9" -> 1; "v14" -> 6; else -> 2 }   // v4.79：v14 放行大地图(6)
+                val modeCap = when (parts[0]) { "v9" -> 1; "v14" -> 7; else -> 2 }   // v4.79 大地图(6)；v4.88 竞技场(7)
                 if (nMode !in 0..modeCap) bad()
             }
             // v2.9：连战段（v14 尾部 parts[24]：轮次,已杀 Boss 数,间歇标志）须在解析怪物
@@ -13924,6 +14057,20 @@ return "$name 已离队。"
                 }
                 rushRound = nRushRound   // 借用落位（怪物解析前；落定阶段再正式写入，失败由 catch 恢复）
             }
+            // v4.88：竞技场段（parts[55]：波次,间歇）须在解析怪物之前定下
+            // arenaWave——makeMonster 等效层=波次靠它复现。55 段旧档无此段
+            // 缺省 wave=1/非间歇；竞技场档缺段/字段数非 2/越界判损坏；
+            // 非竞技场带非默认量自相矛盾判损坏（同远征段口径）。
+            var nArenaWave = 1; var nArenaIntermission = false
+            if (parts[0] == "v14" && parts.size > 55 && parts[55].isNotEmpty()) {
+                val af = parts[55].split(",")
+                if (af.size != 2) bad()
+                nArenaWave = af[0].toInt(); if (nArenaWave !in 1..999) bad()
+                val ai = af[1].toInt(); if (ai !in 0..1) bad()
+                nArenaIntermission = ai == 1
+                if (nMode != MODE_ARENA && (nArenaWave != 1 || nArenaIntermission)) bad()
+            } else if (nMode == MODE_ARENA) bad()
+            arenaWave = nArenaWave   // 借用落位（怪物解析前；落定再正式写入）
             mode = nMode   // v2.9：借用落位（同 rushRound：effFloor 在怪物解析期读活 mode）
             // v3.3：新周目段（v14 尾部 parts[26]：ngLevel 单值）与连战段同理，须在解析怪物
             // 之前定下——makeMonster 的 NG 乘区靠它复现 maxHp/atk（借用顺序：mode → rush →
@@ -14889,6 +15036,7 @@ return "$name 已离队。"
             mode = nMode   // v2.0：模式落定（v4–v8 旧档为默认主线）
             // v2.9：连战状态落定（解析期已借用 rushRound 同值；非连战档为默认值）
             rushRound = nRushRound; rushBosses = nRushBosses; rushIntermission = nRushIntermission
+            arenaWave = nArenaWave; arenaIntermission = nArenaIntermission   // v4.88 竞技场落定
             // v3.12：轮间商店落定——间歇已购计数与增益原样恢复（限购不重置防刷、
             // 轮中增益不丢）；3 字段旧连战档与非连战档为默认值
             rushShopBathUsed = nRushShopBath; rushShopModsBought = nRushShopMods
@@ -15061,6 +15209,7 @@ return "$name 已离队。"
             // 开下一轮、间歇标志随之清零），故间歇标志为真而 pendingDrafts 异常为 0 时补 1 次，
             // 读档回到「间歇未选奖励」态：draft 重开、选完才刷下一轮 Boss，不卡死不跳奖
             if (mode == MODE_RUSH && rushIntermission && pendingDrafts <= 0) pendingDrafts = 1
+            if (mode == MODE_ARENA && arenaIntermission && pendingDrafts <= 0) pendingDrafts = 1   // v4.88 同口径
             dismissAlly(withFx = false)   // v3.5：盟友不入存档——读档后不在场，技能 CD 已在上方按现行口径重置为 0，可立即再召
         clearTurret()                 // v4.15：炮台不入存档——读档后不在场，CD 已重置可立即再部署
             petFloorSeen = -1; petAtkCd = 0f   // v4.6：宠物位置/CD 不入档——读档首帧瞬移到玩家身边
@@ -15098,6 +15247,7 @@ return "$name 已离队。"
             log.clear(); logCounts.clear()
             if (challengeFailedOnLoad) say("⏳ 挑战中途读档——按挑战失败结算，门已解锁、无奖励。")
             if (mode == MODE_RUSH) say("继续连战——第 $rushRound 轮。")
+            else if (mode == MODE_ARENA) say("继续竞技场——第 $arenaWave 波。")
             else if (mode == MODE_WORLD) say(
                 if (worldInCave) "继续探索——地窟第 $floor 层，楼梯通向原野。"
                 else "继续探索——临渊原野 · 区域等级 $floor。")
@@ -15110,6 +15260,7 @@ return "$name 已离队。"
             trialNext = oldTrialNext
             floorMutation = oldMutation
             rushRound = oldRushRound   // v2.9：等效层借用恢复
+            arenaWave = oldArenaWave   // v4.88：竞技场等效层借用恢复
             mode = oldMode   // v2.9：模式借用恢复
             ngLevel = oldNgLevel   // v3.3：NG 乘区借用恢复
             floorCurse = oldFloorCurse   // v3.16：诅咒乘区借用恢复
@@ -15651,7 +15802,7 @@ object SaveCode {
     // 未登记者导出照带、导入被跳过——宁可漏带新键，不可类型错配崩启动）
     private val STRING_KEYS = setOf(
         "meta_run_snapshot", "meta_run_id", "meta_paid_run_id", "daily_streak_last",
-        "meta_paid_keys", "tower_board") + RUN_KEYS
+        "meta_paid_keys", "tower_board", "arena_board") + RUN_KEYS
     private val LONG_KEYS = setOf("codex_talent")
     private val BOOL_KEYS = setOf(
         "imp_met", "pet_on", "pet_evo_unlocked", "sfx_on", "music_on",
@@ -15669,6 +15820,7 @@ object SaveCode {
         "endless_deepest", "endless_kills", "meta_shards", "mode", "music_vol",
         "ng", "ng_max_unlocked", "pet_atk_lv", "pet_branch", "pet_evo_form", "pet_pick_lv",
         "rec_deepest", "rec_kills", "rush_best_kills", "rush_best_round",
+        "arena_best_wave", "arena_best_kills",
         "sfx_vol", "stats_abyss_runs", "stats_abyss_shards",
         "stats_daily_best_floor", "stats_daily_best_kills", "stats_deaths",
         "stats_floors", "stats_gold", "stats_runs", "stats_shards",
@@ -16305,6 +16457,116 @@ object TowerLogic {
             "${Game.DIFF_NAMES[e.diff]} · ${e.date}" + if (e.seeded) " · 种子局" else ""
 }
 
+/**
+ * v4.88 竞技场模式纯逻辑层：审计——Boss 连战已有单层竞技场/轮间 draft/商店，
+ * 挑战房已有两波限时刷怪，真缺口是「怪群波次生存」独立模式（连战只打 Boss、
+ * 挑战房是层内事件）。本层只做波次构成/难度曲线/波间奖励/本地榜 Top10
+ * （prefs arena_board，不入游戏存档、旧 prefs 无键=空榜零迁移，防篡改口径
+ * 同 TowerLogic：任一条目非法整榜作废、日期语义校验、名次按排前计数），
+ * 文案与结算常量同源，JVM 可测；刷怪种类走战斗流 rnd（种子局可复现），
+ * 不耗生成流、主线生成指纹零扰动。
+ * 数值（新模式内部自洽披露）：等效层=波次（怪池/缩放走 effFloor 现行漏斗）；
+ * 每波怪数 3 起每波+1 封顶 10，精英自第 3 波 1 只起每 3 波+1 封顶 3；
+ * 每 5 波 Boss 波（Boss 轮换同连战 + 随从 min(4,波/5+1)）；波间回血 15%
+ * 最大生命（连战 30% 的一半，波次更密）、金币 min(120,20+5×波) 走 addGold
+ * 漏斗、Boss 波另药水+1；残响=到达波×2+击杀/5。
+ */
+object ArenaLogic {
+    const val BOARD_KEY = "arena_board"
+    const val BOARD_MAX = 10
+    const val BOSS_EVERY = 5
+    const val COUNT_BASE = 3
+    const val COUNT_CAP = 10
+    const val ELITE_FROM_WAVE = 3
+    const val ELITE_CAP = 3
+    const val HEAL_FRAC = 0.15f
+    const val REWARD_BASE = 20
+    const val REWARD_PER_WAVE = 5
+    const val REWARD_CAP = 120
+    const val SHARDS_PER_WAVE = 2
+
+    data class Entry(val wave: Int, val kills: Int, val char: Int, val diff: Int,
+                     val date: String, val seeded: Boolean)
+
+    /** 等效层 = 波次（第 1 波即 1 层强度，怪池随波解锁同楼层口径）。 */
+    fun effFloor(wave: Int): Int = wave.coerceAtLeast(1)
+    fun isBossWave(wave: Int): Boolean = wave >= BOSS_EVERY && wave % BOSS_EVERY == 0
+    /** 普通波怪数：3 起每波 +1，封顶 10。 */
+    fun monsterCount(wave: Int): Int =
+        minOf(COUNT_CAP, COUNT_BASE + (wave.coerceAtLeast(1) - 1))
+    /** 精英数：第 3 波起 1 只，每 3 波 +1，封顶 3（Boss 波随从不含精英）。 */
+    fun eliteCount(wave: Int): Int =
+        if (wave < ELITE_FROM_WAVE) 0
+        else minOf(ELITE_CAP, 1 + (wave - ELITE_FROM_WAVE) / 3)
+    /** Boss 波随从数：min(4, 波/5+1)（5 波 2 只、10 波 3 只、15 波起 4 只）。 */
+    fun bossMinionCount(wave: Int): Int =
+        if (isBossWave(wave)) minOf(4, wave / BOSS_EVERY + 1) else 0
+    /** 本波总怪数（含 Boss 本体）。 */
+    fun totalCount(wave: Int): Int =
+        if (isBossWave(wave)) 1 + bossMinionCount(wave) else monsterCount(wave)
+    /** 下一 Boss 波（严格大于当前波）。 */
+    fun nextBossWave(wave: Int): Int = (wave.coerceAtLeast(0) / BOSS_EVERY + 1) * BOSS_EVERY
+    /** 波间金币（基础值，走 addGold 漏斗）：min(120, 20+5×波)。 */
+    fun rewardGold(wave: Int): Int =
+        minOf(REWARD_CAP, REWARD_BASE + REWARD_PER_WAVE * wave.coerceAtLeast(1))
+
+    fun entryValid(e: Entry): Boolean =
+        e.wave in 1..9999 && e.kills in 0..999999 &&
+            e.char in Game.CHAR_NAMES.indices && e.diff in Game.DIFF_NAMES.indices &&
+            e.date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) &&
+            runCatching { java.time.LocalDate.parse(e.date) }.isSuccess
+
+    fun encodeBoard(list: List<Entry>): String =
+        list.filter { entryValid(it) }.take(BOARD_MAX).joinToString("/") {
+            "${it.wave},${it.kills},${it.char},${it.diff},${it.date},${if (it.seeded) 1 else 0}"
+        }
+
+    fun decodeBoard(s: String?): List<Entry> {
+        if (s.isNullOrEmpty()) return emptyList()
+        val out = ArrayList<Entry>()
+        for (tok in s.split("/")) {
+            val f = tok.split(",")
+            if (f.size != 6) return emptyList()
+            val w = f[0].toIntOrNull() ?: return emptyList()
+            val ki = f[1].toIntOrNull() ?: return emptyList()
+            val ch = f[2].toIntOrNull() ?: return emptyList()
+            val di = f[3].toIntOrNull() ?: return emptyList()
+            if (f[5] != "0" && f[5] != "1") return emptyList()
+            val e = Entry(w, ki, ch, di, f[4], f[5] == "1")
+            if (!entryValid(e)) return emptyList()
+            out.add(e)
+        }
+        return sorted(out).take(BOARD_MAX)
+    }
+
+    fun sorted(list: List<Entry>): List<Entry> = list.sortedWith(
+        compareByDescending<Entry> { it.wave }
+            .thenByDescending { it.kills }
+            .thenBy { it.date })
+
+    /** 入榜：返回 (新榜, 名次1..10；未进榜=-1)，名次按排前计数（同 TowerLogic）。 */
+    fun insert(list: List<Entry>, e: Entry): Pair<List<Entry>, Int> {
+        if (!entryValid(e)) return sorted(list).take(BOARD_MAX) to -1
+        val merged = sorted(list + e).take(BOARD_MAX)
+        val before = list.count { o ->
+            o.wave > e.wave || (o.wave == e.wave && o.kills > e.kills) ||
+                (o.wave == e.wave && o.kills == e.kills && o.date <= e.date)
+        }
+        return merged to if (before < BOARD_MAX) before + 1 else -1
+    }
+
+    /** 目标条竞技场段（与波次构成同源）。 */
+    fun goalText(wave: Int, remaining: Int, intermission: Boolean): String = when {
+        intermission -> "竞技场第${wave}波已清·选奖励迎战第${wave + 1}波"
+        isBossWave(wave) -> "竞技场第${wave}波·Boss波（剩${remaining}只）"
+        else -> "竞技场第${wave}波（剩${remaining}只）·下一Boss波${nextBossWave(wave)}"
+    }
+
+    fun entryLine(rank: Int, e: Entry): String =
+        "#$rank 第${e.wave}波 · ${e.kills}杀 · ${Game.CHAR_NAMES[e.char]} · " +
+            "${Game.DIFF_NAMES[e.diff]} · ${e.date}" + if (e.seeded) " · 种子局" else ""
+}
+
 object GuideLogic {
     const val STEP_COUNT = 3
     const val MASK_ALL = 0b111
@@ -16443,10 +16705,13 @@ object ObjectiveLogic {
         hpFrac: Float, potions: Int, challengeActive: Boolean,
         world: Boolean = false, worldInCave: Boolean = false,   // v4.79：大地图目标文案
         worldRegion: Int = 0, worldTier: Int = 1,                // v4.82：区域/界门提示
-        endless: Boolean = false, floor: Int = 1                 // v4.87：爬塔里程碑目标
+        endless: Boolean = false, floor: Int = 1,                // v4.87：爬塔里程碑目标
+        arena: Boolean = false, arenaWave: Int = 1,              // v4.88：竞技场波次目标
+        arenaRemaining: Int = 0, arenaIntermission: Boolean = false
     ): String {
         val main = when {
             challengeActive -> "限时清房！"
+            arena -> ArenaLogic.goalText(arenaWave, arenaRemaining, arenaIntermission)
             rush -> "击败本轮 Boss"
             world && !worldInCave && worldRegion == 1 -> "霜烬荒原：探访地标与事件，西侧界门返回原野"
             world && !worldInCave && worldTier >= WorldLogic.REGION2_UNLOCK_TIER ->
@@ -16463,7 +16728,7 @@ object ObjectiveLogic {
         val sb = StringBuilder()
         if (hpFrac in 0.01f..LOW_HP_FRAC && potions > 0) sb.append("⚠血低喝药 · ")
         sb.append("目标：").append(main)
-        if (!rush && !world && total > 0) sb.append(" · 探索 ").append(visited).append('/').append(total)
+        if (!rush && !arena && !world && total > 0) sb.append(" · 探索 ").append(visited).append('/').append(total)
         if (endless) sb.append(" · ").append(TowerLogic.goalText(floor))   // v4.87
         if (questShort.isNotEmpty()) sb.append(" · ").append(questShort)
         return sb.toString()

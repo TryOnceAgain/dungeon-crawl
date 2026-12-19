@@ -3948,7 +3948,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
     private fun drawMinimap(canvas: Canvas, animT: Float) {
         // v3.8：Boss 连战是单房间竞技场，小地图无信息量——自动隐藏（暂停键随之上移补位）
         // v4.30：大地图模态打开时小地图不画（干净模态层）
-        if (game.isRush() || bigMapOpen) return
+        if (game.isRush() || game.isArena() || bigMapOpen) return   // v4.88 竞技场同连战隐藏小地图
         val dens = resources.displayMetrics.density
         val rect = MapUi.minimapRect(width, hudInsetPx, dens)
         drawMapPanel(canvas, rect[0], rect[1], rect[2], rect[2], MapUi.cellPx(width, dens),
@@ -4510,7 +4510,10 @@ class GameView(context: Context, private val game: Game) : View(context) {
             challengeActive = game.challengeState == Game.CHALLENGE_STATE_ACTIVE,
             world = game.isWorld(), worldInCave = game.worldInCave,
             worldRegion = game.worldRegion, worldTier = game.floor,
-            endless = game.isEndless(), floor = game.floor)   // v4.87
+            endless = game.isEndless(), floor = game.floor,   // v4.87
+            arena = game.isArena(), arenaWave = game.arenaWave,   // v4.88
+            arenaRemaining = game.monsters.size,
+            arenaIntermission = game.arenaIntermission)
         val text = ObjectiveLogic.fitText(rawText, 36)
         val oldAlign = textPaint.textAlign
         textPaint.textAlign = Paint.Align.LEFT
@@ -4518,7 +4521,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
         textPaint.textSize = 13f * dens
         val tw = textPaint.measureText(text)
         val x = 12f * dens
-        val mapLeft = if (game.isRush()) width.toFloat()
+        val mapLeft = if (game.isRush() || game.isArena()) width.toFloat()
             else MapUi.minimapRect(width, hudInsetPx, dens)[0]
         val pillW = minOf(tw + 20f * dens, mapLeft - 24f * dens)
         val pillH = 26f * dens

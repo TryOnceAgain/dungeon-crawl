@@ -118,6 +118,7 @@ class MainActivity : Activity() {
     // v2.1：最近一局结算发放的残响与发放后余额（recordRunEnd 写入、showEndDialog 展示）
     private var lastShardsEarned = 0
     private var lastTowerRank = -1   // v4.87：本局无尽爬塔榜名次（1..10，-1=未入榜/非无尽/重复结算）
+    private var lastArenaRank = -1   // v4.88：本局竞技场榜名次（同口径）
     // v3.26：最近一局契约带来的残响加成额（带契约结算 − 同参数无契约结算；非血税契约恒 0）
     private var lastContractBonus = 0
     private var lastFactorBonus = 0   // v4.67：因子残响加成（展示量）
@@ -1017,6 +1018,7 @@ class MainActivity : Activity() {
         val freshRun = paidKey != null && !alreadyPaid
         lastShardsEarned = 0
         lastTowerRank = -1   // v4.87
+        lastArenaRank = -1   // v4.88
         lastContractBonus = 0   // v3.26：本局契约残响加成（展示量，结算页用；发放块内算）
         lastFactorBonus = 0   // v4.67：因子加成展示量同口径
         lastWeeklyBonus = 0   // v4.9：本局脆皮周残响加成（展示量，结算页用；发放块内算）
@@ -1036,6 +1038,7 @@ class MainActivity : Activity() {
             // 的契约加成额 = 带契约值 − 同参数无契约值，同源现算、不另立公式
             lastShardsEarned = when {
                 game.isRush() -> Game.shardsForRush(game.rushBosses, game.kills, game.difficulty)
+                game.isArena() -> Game.shardsForArena(game.arenaWave, game.kills, game.difficulty)   // v4.88
                 // v4.0：远征走自己的结算——存入撤离按倍率、战死按三成（Game.expeditionPayout
                 // 唯一口径，含契约残响乘区）；仍共用同一道 run_id 防重，重复进结算不双发
                 game.isExpedition() -> game.expeditionPayout()
@@ -1129,7 +1132,7 @@ class MainActivity : Activity() {
             // v4.49：职业存活矩阵 + 早夭连败计数——同 freshRun 防重；种子局不计
             // （防拿易图种子刷矩阵/连败）；连败只认主线/无尽简单·普通（补给口径）
             if (!game.seededRun) {
-                val depth = if (game.isRush()) game.rushRound else game.floor
+                val depth = when { game.isRush() -> game.rushRound; game.isArena() -> game.arenaWave; else -> game.floor }
                 val won = game.state == Game.STATE_VICTORY ||
                     (game.isExpedition() && game.expWithdrawn)
                 val key = RetentionLogic.statKey(game.character)
@@ -1254,6 +1257,27 @@ class MainActivity : Activity() {
             e.apply()
             return
         }
+        // v4.88：竞技场纪录单独存（arena_best_wave / arena_best_kills）+ 本地榜
+        // Top10 入榜（freshRun 防重、种子局入榜带标注、纪录键不认种子局，
+        // 同无尽爬塔口径）；无通关 wins。
+        if (game.isArena()) {
+            if (!game.seededRun) {
+                if (game.arenaWave > prefs.getInt("arena_best_wave", 0))
+                    e.putInt("arena_best_wave", game.arenaWave)
+                if (game.kills > prefs.getInt("arena_best_kills", 0))
+                    e.putInt("arena_best_kills", game.kills)
+            }
+            if (freshRun) {
+                val entry = ArenaLogic.Entry(game.arenaWave, game.kills, game.character,
+                    game.difficulty, java.time.LocalDate.now().toString(), game.seededRun)
+                val (board, rank) = ArenaLogic.insert(
+                    ArenaLogic.decodeBoard(prefs.getString(ArenaLogic.BOARD_KEY, null)), entry)
+                lastArenaRank = rank
+                e.putString(ArenaLogic.BOARD_KEY, ArenaLogic.encodeBoard(board))
+            }
+            e.apply()
+            return
+        }
         // v4.79：大地图纪录单独存（world_deepest / world_kills），不写主线分难度键；
         // 无通关终点（战死结算残响走通用漏斗），名人堂只进击杀/残响两榜。
         if (game.isWorld()) {
@@ -1331,6 +1355,7 @@ class MainActivity : Activity() {
             Game.MODE_RUSH -> feed(2, game.rushRound)
             Game.MODE_ABYSS -> feed(5, game.floor)   // v4.0：远征最深层（与无尽榜分开）
             Game.MODE_WEEKLY -> feed(6, game.floor)   // v4.9：周挑战最深层（第七榜）
+            Game.MODE_ARENA -> feed(7, game.arenaWave)   // v4.88：竞技场最高波（第八榜）
         }
         feed(3, game.kills)
         feed(4, lastShardsEarned)
@@ -1660,7 +1685,7 @@ class MainActivity : Activity() {
             modeDescViews.add(descTv)
             card.addView(descTv)
             modeBtns.add(card)
-            if (i < 3) modeRow.addView(card) else modeRow2.addView(card)
+            if (i < 4) modeRow.addView(card) else modeRow2.addView(card)   // v4.88 八模式 4+4
         }
         startMenu.addView(modeRow)
         startMenu.addView(modeRow2)
@@ -2391,6 +2416,21 @@ class MainActivity : Activity() {
             }
             return
         }
+        // v4.88：竞技场纪录行（arena_best_* + 榜首）
+        if (selectedMode == Game.MODE_ARENA) {
+            val wave = prefs.getInt("arena_best_wave", 0)
+            val kills = prefs.getInt("arena_best_kills", 0)
+            val top = ArenaLogic.decodeBoard(
+                prefs.getString(ArenaLogic.BOARD_KEY, null)).firstOrNull()
+            bestView.text = if (wave > 0) {
+                "最佳纪录（竞技场）：撑到第 $wave 波 · 单局击杀 $kills" +
+                    (if (top != null) " · 榜首 ${top.wave}波/${top.kills}杀" else "") +
+                    " · 每 ${ArenaLogic.BOSS_EVERY} 波一只 Boss。"
+            } else {
+                "竞技场：波次生存，怪群一波强过一波、每 ${ArenaLogic.BOSS_EVERY} 波 Boss 波，成绩进本地榜 Top${ArenaLogic.BOARD_MAX}。"
+            }
+            return
+        }
         // v2.0：纪录行随所选模式切换——无尽显示无尽最深层/击杀，主线沿用分难度纪录
         if (selectedMode == Game.MODE_ENDLESS) {
             val deep = prefs.getInt("endless_deepest", 0)
@@ -2967,6 +3007,8 @@ class MainActivity : Activity() {
             val where = if (slot == SaveLogic.SLOT_SEED) "种子局" else Game.MODE_NAMES[slot]
             if (parts.size > 24 && parts[18] == Game.MODE_RUSH.toString()) {
                 "$where · 连战第 ${parts[24].split(",")[0]} 轮 · Lv.${f[4]} · 金币 ${f[6]}"
+            } else if (parts.size > 55 && parts[18] == Game.MODE_ARENA.toString()) {
+                "$where · 竞技场第 ${parts[55].split(",")[0]} 波 · Lv.${f[4]} · 金币 ${f[6]}"
             } else if (parts.size > 18 && parts[18] == Game.MODE_WORLD.toString()) {
                 "$where · 区域等级 ${parts[1]} · Lv.${f[4]} · 金币 ${f[6]}"
             } else {
@@ -3087,6 +3129,7 @@ class MainActivity : Activity() {
                 (if (game.ngLevel > 0) "第 ${game.ngLevel + 1} 周目 · NG+${game.ngLevel} · " else "") +   // v3.3
                 "难度：${Game.DIFF_NAMES[game.difficulty]} · ${when {
                     game.isRush() -> "连战第 ${game.rushRound} 轮（已杀 Boss ${game.rushBosses}）"
+                    game.isArena() -> "竞技场第 ${game.arenaWave} 波（场上 ${game.monsters.size} 只）"
                     game.isWorld() && game.worldInCave -> "地窟第 ${game.floor} 层（已通关 ${game.worldCavesCleared} 次）"
                     game.isWorld() -> "${WorldLogic.REGION_NAMES[game.worldRegion]} · 区域等级 ${game.floor}（地标 ${Integer.bitCount(game.worldLandmarkMask)}/3 · 采集 ${Integer.bitCount(game.worldGatherMask)}/6 · 事件 ${Integer.bitCount(game.worldEventMask)}/3）"
                     else -> "第 ${game.floor} 层${if (game.trialActive) "（试炼）" else ""}${if (game.floorMutation != Game.MUT_NONE) "（变异·${Game.MUT_NAMES[game.floorMutation]}）" else ""}${if (game.floorCurse) "（诅咒）" else ""}"
@@ -5224,6 +5267,7 @@ class MainActivity : Activity() {
         fun valueText(idx: Int, v: Int): String = when (idx) {
             0, 1, 5, 6 -> "第 ${Game.fmtNum(v)} 层"   // v4.9：远征/周挑战榜同显层数（旧版远征误显残响一并修正）
             2 -> "第 ${Game.fmtNum(v)} 轮"
+            7 -> "第 ${Game.fmtNum(v)} 波"   // v4.88 竞技场榜
             3 -> "${Game.fmtNum(v)} 杀"
             else -> "${Game.fmtNum(v)} 残响"
         }
@@ -5294,6 +5338,34 @@ class MainActivity : Activity() {
                 val card = UiKit.listCard(this, accent = if (i == 0) UiKit.gold else null)
                 card.addView(TextView(this).apply {
                     text = TowerLogic.entryLine(i + 1, e)
+                    textSize = UiKit.textBody
+                    setTextColor(UiKit.textMain)
+                })
+                list.addView(card)
+            }
+        }
+        // v4.88：竞技场榜（本地 Top10，与爬塔榜同口径，自本版起记录）
+        list.addView(TextView(this).apply {
+            text = "⚔ 竞技场榜（Top${ArenaLogic.BOARD_MAX} · 自 v4.88 起记录）"
+            textSize = UiKit.textBody
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.gold)
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        val arenaBoard = ArenaLogic.decodeBoard(prefs.getString(ArenaLogic.BOARD_KEY, null))
+        if (arenaBoard.isEmpty()) {
+            list.addView(TextView(this).apply {
+                text = "暂无竞技场纪录——打一局竞技场，来留名。"
+                textSize = UiKit.textSmall
+                setTextColor(UiKit.textSub)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, dp(6))
+            })
+        } else {
+            arenaBoard.forEachIndexed { i, e ->
+                val card = UiKit.listCard(this, accent = if (i == 0) UiKit.gold else null)
+                card.addView(TextView(this).apply {
+                    text = ArenaLogic.entryLine(i + 1, e)
                     textSize = UiKit.textBody
                     setTextColor(UiKit.textMain)
                 })
@@ -6227,6 +6299,7 @@ class MainActivity : Activity() {
         // 等级进圆徽、试炼/变异/祭坛/血契进标记排、委托改进浮现提示（各自在别处渲染）
         infoText.text = "${if (game.ngLevel > 0) "NG+${game.ngLevel} · " else ""}${when {
             game.isRush() -> "连战第 ${game.rushRound} 轮"
+            game.isArena() -> "竞技场第 ${game.arenaWave} 波"
             game.isWorld() && game.worldInCave -> "地窟第 ${game.floor} 层"
             game.isWorld() -> "原野 · 区域 ${game.floor}"
             else -> "第 ${game.floor} 层"
@@ -6420,14 +6493,14 @@ class MainActivity : Activity() {
 
     /** v3.8：暂停键纵向定位——HUD 之下、小地图之下（连战隐藏小地图时上移补位，不留空白）。 */
     private fun updatePauseBtnPos() {
-        val key = "${game.isRush()}|${gameView.hudInsetPx.toInt()}|${gameView.width}x${gameView.height}"
+        val key = "${game.isRush() || game.isArena()}|${gameView.hudInsetPx.toInt()}|${gameView.width}x${gameView.height}"   // v4.88 审查P2
         if (key == lastPausePosKey) return
         lastPausePosKey = key
         val lp = pauseBtn.layoutParams as? FrameLayout.LayoutParams ?: return
-        val mapH = if (game.isRush()) 0f else gameView.minimapHeightPx()
+        val mapH = if (game.isRush() || game.isArena()) 0f else gameView.minimapHeightPx()
         // v4.30：暂停键顶边 = 小地图底边 + 8dp（MapUi.pauseTopPx 统一公式，修重叠）
         lp.topMargin = MapUi.pauseTopPx(gameView.hudInsetPx, mapH,
-            resources.displayMetrics.density, game.isRush()).toInt()
+            resources.displayMetrics.density, game.isRush() || game.isArena()).toInt()   // v4.88 审查P2：竞技场同连战上移
         pauseBtn.layoutParams = lp
         // v3.9：属性点角标跟随暂停键（v3.19：挂在键正下方 2dp，右缘与键对齐，零重叠）
         (attrBadge.layoutParams as? FrameLayout.LayoutParams)?.let {
@@ -6451,7 +6524,7 @@ class MainActivity : Activity() {
         val victory = game.state == Game.STATE_VICTORY
         // v4.2：结算评级（纯函数 Game.runGrade；远征撤离按通关口径、连战传轮次）
         val grade = Game.runGrade(victory || (game.isExpedition() && game.expWithdrawn),
-            game.mode, if (game.isRush()) game.rushRound else game.floor,
+            game.mode, when { game.isRush() -> game.rushRound; game.isArena() -> game.arenaWave; else -> game.floor },
             game.maxCombo, game.kills, game.runElapsedMs())
         // v4.20：结算页层级重构——评级大字区 + 分区卡片（核心数据/战斗构成/
         // 高光/残响结算/种子码，沿用 v4.19 listCard 语言）+ 固定底栏（内容区
@@ -6522,9 +6595,12 @@ class MainActivity : Activity() {
         }
 
         // 核心数据：深度/轮次、击杀、连击、金币、用时两列排布
-        val depthLabel = if (game.isRush()) "轮次" else "深度"
-        val depthValue = if (game.isRush()) "第 ${game.rushRound} 轮"
-            else "第 ${game.floor} 层" + if (victory && !game.isExpedition()) " · 击杀魔王" else ""
+        val depthLabel = when { game.isRush() -> "轮次"; game.isArena() -> "波次"; else -> "深度" }
+        val depthValue = when {
+            game.isRush() -> "第 ${game.rushRound} 轮"
+            game.isArena() -> "第 ${game.arenaWave} 波"
+            else -> "第 ${game.floor} 层" + if (victory && !game.isExpedition()) " · 击杀魔王" else ""
+        }
         val coreCard = UiKit.listCard(this, accent = UiKit.goldDeep)
         coreCard.addView(TextView(this).apply {
             text = "核心数据"
@@ -6590,6 +6666,12 @@ class MainActivity : Activity() {
                 notes += if (lastTowerRank > 0)
                     "🏔 爬塔榜第 $lastTowerRank 名（本地 Top${TowerLogic.BOARD_MAX}，名人堂可看全榜）。"
                 else "🏔 未进爬塔榜 Top${TowerLogic.BOARD_MAX}——再深一点，榜上有名。"
+                notes += "战绩已记入纪录。"
+            }
+            game.isArena() -> {
+                notes += if (lastArenaRank > 0)
+                    "⚔ 竞技场榜第 $lastArenaRank 名（本地 Top${ArenaLogic.BOARD_MAX}，名人堂可看全榜）。"
+                else "⚔ 未进竞技场榜 Top${ArenaLogic.BOARD_MAX}——再撑几波，榜上有名。"
                 notes += "战绩已记入纪录。"
             }
             else -> notes += "战绩已记入纪录。"
