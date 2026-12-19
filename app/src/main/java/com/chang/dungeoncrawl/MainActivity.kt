@@ -3527,9 +3527,11 @@ class MainActivity : Activity() {
                 row.addView(itemIconView(e.weapon, e.armor))
                 row.addView(TextView(this).apply {
                     val w = e.weapon; val a = e.armor
+                    // v4.77 三行制+对比箭头：vs 当前件差值（武器比基础伤害 approxDamage 中性口径，与卡面同源、
+                    // 不吃当前构筑乘区防误导——国际版审查 P1；防具比有效防御）
                     text = when {
-                        w != null -> "${w.displayName()}\n${w.describe(game.level)}\n${game.masteryLine(w.type)}"
-                        a != null -> "${a.displayName()}\n${a.describe()}"
+                        w != null -> "${w.displayName()}  ${UiLogic.compareMark(w.approxDamage(game.level) - game.weapon.approxDamage(game.level))}\n${w.describe(game.level)}\n${game.masteryLine(w.type)}"
+                        a != null -> "${a.displayName()}  ${UiLogic.compareMarkOrNew(a.effDef() - (game.armorPieces[a.slot]?.effDef() ?: 0), game.armorPieces[a.slot] == null)}\n${a.describe()}\n当前${Game.SLOT_NAMES[a.slot]}：${game.armorPieces[a.slot]?.let { it.displayName() + " 防御" + it.effDef() } ?: "（空）"}"
                         else -> "？"
                     }
                     textSize = UiKit.textSmall
@@ -6007,12 +6009,9 @@ class MainActivity : Activity() {
         // v1.7.7：槽内只放短名+伤害（完整 describe 仍在宝箱/掉落卡里用），槽底半透明
         // v1.8：伤害数含锻造乘区与咪噜祝福·蛮力，锻造等级以「锻造 +N」标注
         val shownDmg = game.displayDamage(game.weapon)   // v4.66：与结算漏斗同一口径（原手拼乘区漏天赋/熟练/属性等）
-        weaponText.text = "${game.weapon.displayName()} ~$shownDmg" +
-            (if (game.forgeLevel > 0) " · 开刃 +${game.forgeLevel}" else "") +
-            " · 耐${game.weapon.durability}/${game.weapon.durabilityMax()}" +
-            when (game.weapon.bluntTier()) {
-                1 -> " ⚠轻钝"; 2 -> " ⚠重钝"; 3 -> " ⚠破损"; else -> ""
-            }
+        // v4.77 HUD 降噪：短标签去耐久数字（旧版 150dp 限宽截断「耐120/1…」），钝化才警告
+        weaponText.text = UiLogic.weaponHudLabel(game.weapon.displayName(), shownDmg,
+            game.forgeLevel, game.weapon.bluntTier())
         // v4.61：低耐久 HUD 变色警告（重钝/破损红、轻钝橙）
         weaponText.setTextColor(when (game.weapon.bluntTier()) {
             3, 2 -> 0xFFFF6B5E.toInt(); 1 -> 0xFFFFB35E.toInt()
@@ -6030,9 +6029,8 @@ class MainActivity : Activity() {
             subWeaponSlot.visibility = View.GONE
         } else {
             subWeaponSlot.visibility = View.VISIBLE
-            subWeaponText.text = "⇄ ${Game.WP_NAMES[sub.type]}" +
-                (if (sub.enhanceLv > 0) " +${sub.enhanceLv}" else "") +
-                " · 耐${sub.durability}/${sub.durabilityMax()}"
+            subWeaponText.text = UiLogic.subWeaponHudLabel(Game.WP_NAMES[sub.type],
+                sub.enhanceLv, sub.bluntTier())   // v4.77 同降噪口径
             subWeaponText.setTextColor(Game.RARITY_COLORS[sub.rarity])
             subWeaponSlot.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -6136,6 +6134,9 @@ class MainActivity : Activity() {
             }
             lastPausePosKey = ""   // 强制重排暂停键
         }
+        // v4.77：日志浮条在场时目标条下移避让（旧版两条同槽叠字，v4.76 截图实证）
+        gameView.hudLogVisible = logToast.visibility == View.VISIBLE && logToast.alpha > 0.05f
+        gameView.hudLogHeightPx = logToast.height.toFloat()   // v4.77 审查P1：实测高度避让
         updatePauseBtnPos()
     }
 
@@ -7130,7 +7131,7 @@ class MainActivity : Activity() {
             val sw = game.shopWeapon
             if (sw != null && !game.shopWeaponSold) {
                 content.addView(gearShopRow(sw, null,
-                    "${sw.displayName()} — ${game.shopPrice(game.shopWeaponPrice)} 金币\n${sw.describe(game.level)}",
+                    "${sw.displayName()}  ${UiLogic.compareMark(sw.approxDamage(game.level) - game.weapon.approxDamage(game.level))} — ${game.shopPrice(game.shopWeaponPrice)} 金币\n${sw.describe(game.level)}",
                     dimmed = game.gold < game.shopPrice(game.shopWeaponPrice)
                 ) {
                     val msg = game.buyFromShop(0)
@@ -7158,7 +7159,7 @@ class MainActivity : Activity() {
             val sa = game.shopArmor
             if (sa != null && !game.shopArmorSold) {
                 content.addView(gearShopRow(null, sa,
-                    "${sa.displayName()} — ${game.shopPrice(game.shopArmorPrice)} 金币（防具）\n${sa.describe()}\n当前${Game.SLOT_NAMES[sa.slot]}：${game.armorPieces[sa.slot]?.describe() ?: "（空）"}",
+                    "${sa.displayName()}  ${UiLogic.compareMarkOrNew(sa.effDef() - (game.armorPieces[sa.slot]?.effDef() ?: 0), game.armorPieces[sa.slot] == null)} — ${game.shopPrice(game.shopArmorPrice)} 金币（防具）\n${sa.describe()}\n当前${Game.SLOT_NAMES[sa.slot]}：${game.armorPieces[sa.slot]?.describe() ?: "（空）"}",
                     dimmed = game.gold < game.shopPrice(game.shopArmorPrice)
                 ) {
                     val msg = game.buyFromShop(4)
@@ -7168,7 +7169,8 @@ class MainActivity : Activity() {
             }
             if (game.shopPotionLeft > 0) {
                 content.addView(shopButton(
-                    "🧪 治疗药水 — ${game.shopPrice(game.shopPotionPriceNow())} 金币（剩 ${game.shopPotionLeft} 瓶，现有 ${game.potions} 瓶）"
+                    "🧪 治疗药水 — ${game.shopPrice(game.shopPotionPriceNow())} 金币（剩 ${game.shopPotionLeft} 瓶，现有 ${game.potions} 瓶）",
+                    dimmed = UiLogic.shopDimmed(game.gold, game.shopPrice(game.shopPotionPriceNow()))   // v4.77 买不起置灰全覆盖
                 ) {
                     val msg = game.buyFromShop(1)
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -7179,7 +7181,8 @@ class MainActivity : Activity() {
             val se = game.shopElixir
             if (se in Game.ELIX_NAMES.indices && !game.shopElixirSold) {
                 content.addView(shopButton(
-                    "🧫 ${Game.ELIX_NAMES[se]} — ${game.shopPrice(Game.SHOP_ELIXIR_PRICE)} 金币（药剂，现有 ${game.elixirCount(se)}/${game.elixirCap(se)} 瓶）\n${Game.ELIX_DESC[se]}"
+                    "🧫 ${Game.ELIX_NAMES[se]} — ${game.shopPrice(Game.SHOP_ELIXIR_PRICE)} 金币（药剂，现有 ${game.elixirCount(se)}/${game.elixirCap(se)} 瓶）\n${Game.ELIX_DESC[se]}",
+                    dimmed = UiLogic.shopDimmed(game.gold, game.shopPrice(Game.SHOP_ELIXIR_PRICE))
                 ) {
                     val msg = game.buyFromShop(5)
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -7188,7 +7191,8 @@ class MainActivity : Activity() {
             }
             if (!game.shopReviveSold && !game.reviveCoin) {
                 content.addView(shopButton(
-                    "🪙 复活币 — ${game.shopPrice(game.SHOP_REVIVE_PRICE)} 金币（死亡时以 50% 血量复活一次）"
+                    "🪙 复活币 — ${game.shopPrice(game.SHOP_REVIVE_PRICE)} 金币（死亡时以 50% 血量复活一次）",
+                    dimmed = UiLogic.shopDimmed(game.gold, game.shopPrice(game.SHOP_REVIVE_PRICE))
                 ) {
                     val msg = game.buyFromShop(2)
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()

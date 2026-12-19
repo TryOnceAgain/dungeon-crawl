@@ -2732,7 +2732,10 @@ class GameView(context: Context, private val game: Game) : View(context) {
         }
 
         // 飘字（v3.20 分档字号；v4.28 出生弹跳缩放+深描边，暴击金字放大最醒目）
-        for (f in game.floaters) {
+        // v4.77 信息降噪：同屏绘制上限 20，big 全保留、小字只留最新（UiLogic 纯函数选）
+        val floaterIdx = if (game.floaters.size <= UiLogic.MAX_FLOATERS_DRAWN) game.floaters.indices
+            else UiLogic.floaterDrawIndices(game.floaters.map { it.big || it.tier == Game.DMG_TIER_CRIT })   // v4.77 审查P2：未超上限零分配
+        for (fi in floaterIdx) { val f = game.floaters[fi]
             val a = minOf(255, (f.life / 0.7f * 255).toInt()).coerceIn(0, 255)
             val ageFrac = if (f.maxLife > 0f) (1f - f.life / f.maxLife).coerceIn(0f, 1f) else 1f
             val pop = Game.floaterPopScale(ageFrac, f.tier, f.big)
@@ -3419,10 +3422,13 @@ class GameView(context: Context, private val game: Game) : View(context) {
             canvas.drawArc(tmpRect, deg - 40f, 80f, false, p)
             p.style = Paint.Style.FILL; p.strokeWidth = 1f
         }
-        if (game.maxHp > 0 && game.hp > 0 && game.hp * 4 <= game.maxHp) {
-            val pulse = A11yLogic.lowHpPulse(ControlSettings.reduceFlash,
-                0.5f + 0.5f * sin(animT * 5f))  // v4.47 减少闪烁=静态弱框
-            p.color = Color.argb((70 + 60 * pulse).toInt(), 200, 30, 30)
+        if (UiLogic.isDanger(game.hp, game.maxHp)) {
+            // v4.77 危险视觉化统一：30% 线与 HUD 血条 alert 同口径（旧 25% 漂移），
+            // alpha 随血深加重、封顶 130，reduceFlash 恒定不闪
+            val hpFrac = game.hp.toFloat() / game.maxHp
+            val va = UiLogic.dangerVignetteAlpha(hpFrac,
+                0.5f + 0.5f * sin(animT * 5f), ControlSettings.reduceFlash)
+            p.color = Color.argb(va, 200, 30, 30)
             p.style = Paint.Style.STROKE; p.strokeWidth = tile * 0.55f
             canvas.drawRect(0f, 0f, w, h, p)
             p.style = Paint.Style.FILL; p.strokeWidth = 1f
@@ -3654,6 +3660,8 @@ class GameView(context: Context, private val game: Game) : View(context) {
     var onGuideMaskChanged: ((Int) -> Unit)? = null
     // v4.43：局内目标提示开关 + 首次系统提示完成位（MainActivity 从 prefs 灌入）
     var objectiveEnabled = true
+    var hudLogVisible = false   // v4.77：MainActivity 同步日志浮条在场，目标条避让
+    var hudLogHeightPx = 0f     // v4.77：日志浮条实测高度（审查 P1）
     var tipMask = 0
     var onTipMaskChanged: ((Int) -> Unit)? = null
     private var tipShown = -1
@@ -4360,7 +4368,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
         val room = game.roomByCell(game.playerCell())
         val hpFrac = if (game.maxHp > 0) game.hp.toFloat() / game.maxHp else 1f
         val potions = game.potions + game.bigPotions
-        var topY = hudInsetPx + 10f * dens
+        var topY = hudInsetPx + (10f + UiLogic.objectiveTopShiftDp(hudLogVisible, hudLogHeightPx / dens)) * dens   // v4.77 日志在场下移避让
         // 首次系统提示卡
         var tip = ObjectiveLogic.tipFor(room?.type ?: 0, hpFrac, potions, tipMask, guideEnabled)
         // v4.43修复轮: 提示卡不抢操作焦点——展示满 8 秒自动记为已看并消退,
