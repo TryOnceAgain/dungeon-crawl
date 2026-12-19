@@ -80,7 +80,7 @@ def feature_graphic():
     font = "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc"
     f1 = ImageFont.truetype(font, 96); f2 = ImageFont.truetype(font, 33)
     d.text((440,150), "地牢探险", font=f1, fill=(240,234,220))
-    d.text((444,280), "实时动作 · 程序化地牢 · 离线可玩", font=f2, fill=(178,166,205))
+    d.text((444,280), "八种模式 · 实时动作 · 离线可玩", font=f2, fill=(178,166,205))
     return im
 
 if __name__ == "__main__":
