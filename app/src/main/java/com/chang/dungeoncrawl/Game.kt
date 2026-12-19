@@ -84,6 +84,12 @@ class Weapon(var type: Int, var rarity: Int, var power: Int,
             2 -> sb.append(" ⚠重钝（伤害 ×0.80）")
             3 -> sb.append(" ⚠破损（伤害 ×0.65，找铁匠修理）")
         }
+        // v4.80：专属归属与机制（所有武器卡/图鉴/对比共用 describe，一处可见）
+        val owner = Game.WP_OWNER[type]
+        sb.append(" 专属：").append(Game.CHAR_NAMES[owner]).append("·")
+            .append(Game.SIG_NAMES[owner]).append("（每").append(Game.SIG_EVERY[owner])
+            .append("次命中").append(Game.SIG_DESC[owner]).append("）；作副武器被动：")
+            .append(Game.subPassiveText(type))
         // v3.14：词条行（数值按本武器品质档现算，与结算漏斗同源）
         if (affix in Game.WAFF_NAMES.indices) sb.append(" 词条·").append(Game.WAFF_NAMES[affix])
             .append("：").append(Game.weaponAffixText(this))
@@ -1816,13 +1822,13 @@ class Game(seed: Long = System.nanoTime()) {
         val CHAR_HP = intArrayOf(39, 30, 29, 28, 30, 32, 32)   // v4.38 数值: 骑士42->39/法师26->29缩坦度断层
         val CHAR_HP_GROWTH = intArrayOf(9, 7, 7, 7, 8, 8, 8)   // v4.39 数值: 升级血成长差异化(原全+8稀释坦度差)
         val CHAR_TRAIT = arrayOf(
-            "生命高·成长+9血/级·技能：圣盾（无敌2秒）",
-            "移速快·暴击+15%·成长+7血/级·技能：疾风爆发",
-            "能量回复+28%·成长+7血/级·技能：陨星（范围轰击）",
-            "暴击+20%·移速最快·成长+7血/级·技能：影袭（突进重击）",
-            "暴击+5%·技能：唤魂（召唤骷髅盟友）",
-            "药水+30%·上限+1·技能：炼金瓶（随机元素）",
-            "改装+25%·技能：部署炮台（自动射击）"
+            "生命高·成长+9血/级·技能：圣盾（无敌2秒）·专属武器：大剑/战矛",
+            "移速快·暴击+15%·成长+7血/级·技能：疾风爆发·专属武器：穿透长弓/散射弩",
+            "能量回复+28%·成长+7血/级·技能：陨星（范围轰击）·专属武器：激光法杖/雷电法杖",
+            "暴击+20%·移速最快·成长+7血/级·技能：影袭（突进重击）·专属武器：回旋镖/月刃轮",
+            "暴击+5%·技能：唤魂（召唤骷髅盟友）·专属武器：冰杖/追踪蜂刺",
+            "药水+30%·上限+1·技能：炼金瓶（随机元素）·专属武器：毒弩/爆裂弩",
+            "改装+25%·技能：部署炮台（自动射击）·专属武器：手枪/蓄能重炮"
         )
         val SKILL_NAMES = arrayOf("圣盾", "疾风爆发", "陨星", "影袭", "唤魂", "炼金瓶", "部署炮台")
         val SKILL_CD = floatArrayOf(13f, 14f, 10f, 11f, 14f, 10.5f, 18f)   // v4.39 数值: 炼金瓶CD12->10.5偿技能最弱
@@ -2124,6 +2130,50 @@ class Game(seed: Long = System.nanoTime()) {
             0f, 9f, 11f, 8f, 9f, 7f)   // v4.39 数值: 蓄能耗能10->9   // 激光单独按秒扣能；战矛近战不耗能；蓄能重炮松手开火时扣
         val WP_SPEED = floatArrayOf(11f, 10f, 14.5f, 9f, 0f, 11f, 11.5f, 0f,
             0f, 0f, 10.5f, 12f, 13f, 10.5f)
+        // ---- v4.80：角色专属武器池（用户 14:30-14:31 指定）----
+        // 7 角色 × 2 把 = 14 把恰好分完，每把武器只归一个角色；掉落/商店/黑市/
+        // 宝箱/扭蛋/赌徒/诅咒箱全走 rollWeapon 收口按本表过滤，合成走 craftWeapon
+        // 同表校验，装备入口（背包/地面/宝箱/商店/黑市/设副/快切）逐个校验。
+        // 顺序即开局主武器在前、副手向在后。
+        val CHAR_WEAPONS = arrayOf(
+            intArrayOf(WP_GREATSWORD, WP_SPEAR),      // 骑士：大剑/战矛
+            intArrayOf(WP_BOW, WP_SCATTER),           // 游侠：穿透长弓/散射弩
+            intArrayOf(WP_LASER, WP_THUNDER),         // 法师：激光法杖/雷电法杖
+            intArrayOf(WP_BOOMERANG, WP_MOONBLADE),   // 刺客：回旋镖/月刃轮
+            intArrayOf(WP_ICE, WP_HOMING),            // 唤魂者：冰杖/追踪蜂刺（魂刺）
+            intArrayOf(WP_POISON, WP_BLAST),          // 炼金术士：毒弩/爆裂弩
+            intArrayOf(WP_PISTOL, WP_CHARGE))         // 机械师：手枪/蓄能重炮
+        /** 武器归属角色（下标同 WP_NAMES，与 CHAR_WEAPONS 互为逆表，自测逐格核对）。 */
+        val WP_OWNER = intArrayOf(6, 1, 1, 3, 2, 4, 5, 0, 0, 3, 5, 2, 6, 4)
+        /** 开局主武器 power（按各武器伤害倍率/间隔粗配平到旧手枪 6 的 DPS 量级，
+         *  披露：骑士 8/游侠 8/法师 8/刺客 7/唤魂 7/炼金 7/机械 6）。 */
+        val CHAR_STARTER_POWER = intArrayOf(8, 8, 8, 7, 7, 7, 6)
+        // 专属机制：确定性命中计数触发（不掷随机、不碰生成流），只认本角色武器
+        // 直击（衍生/技能/盟友/炮台不计数不触发）。等效增益 = (SIG_MUL-1)/SIG_EVERY
+        // 约 +5%~+8%，与副武器被动 +4% 合计 ≤+12%（单项与合计均 ≤15% 披露）。
+        val SIG_NAMES = arrayOf("圣辉震击", "疾风贯穿", "奥术连锁", "影刃出血",
+            "魂火冻结", "催化爆燃", "过载电涌")
+        val SIG_EVERY = intArrayOf(5, 6, 5, 4, 6, 5, 6)
+        val SIG_MUL = floatArrayOf(1.30f, 1.36f, 1.25f, 1.32f, 1.30f, 1.30f, 1.36f)
+        val SIG_DESC = arrayOf(
+            "重击并击退、得 2 点护盾", "重击并减速目标", "重击并电弧跳向另一敌",
+            "重击并令目标流血", "重击并冻结目标、盟友存续 +1 秒",
+            "重击并点燃目标", "重击并回复能量")
+        fun weaponAllowedFor(char: Int, type: Int): Boolean =
+            char in CHAR_WEAPONS.indices && type in CHAR_WEAPONS[char]
+        /** 旧档不合规武器自动转换：类型映射到本角色池（旧类型奇偶定第几把），
+         *  品质/power/词条/进化/改装/耐久/强化全部保留——不丢档不贬值。 */
+        fun convertWeaponTypeFor(char: Int, oldType: Int): Int =
+            if (weaponAllowedFor(char, oldType)) oldType
+            else CHAR_WEAPONS[char.coerceIn(0, CHAR_WEAPONS.size - 1)][oldType.coerceAtLeast(0) % 2]
+        /** 副武器被动文案（按副武器类型，+4% 一档，见 sub*Mul 漏斗）。 */
+        fun subPassiveText(type: Int): String = when (type) {
+            WP_GREATSWORD, WP_ICE -> "承伤 -4%"
+            WP_SCATTER, WP_THUNDER -> "暴击 +4%"
+            WP_BOOMERANG, WP_MOONBLADE -> "移速 +4%"
+            WP_PISTOL, WP_LASER, WP_HOMING -> "攻速 +4%"
+            else -> "伤害 +4%"
+        }
         // v4.13：武器熟练度——每把武器独立累计击杀（prefs wp_mastery_<type>），
         // 5 级门槛、每级该武器伤害 +2%（满级 +10%），乘区落 weaponHitDamage 漏斗。
         val MASTERY_THRESHOLDS = intArrayOf(100, 300, 700, 1500, 3000)
@@ -3248,6 +3298,20 @@ class Game(seed: Long = System.nanoTime()) {
     var parryCountRun = 0
     /** v4.3：快切钮显隐判定（无副武器不画不命中，ControlsView 与自测共用）。 */
     fun swapButtonVisible(): Boolean = subWeapon != null
+    /** v4.80：专属机制命中计数（整局量，入存档尾段 parts[52]；触发后归零）。 */
+    var sigHitCount = 0
+    /** v4.80：本角色能否装备该武器（专属池校验，装备入口统一收口）。 */
+    fun canUseWeapon(w: Weapon): Boolean = weaponAllowedFor(character, w.type)
+    fun weaponLockText(w: Weapon): String =
+        "${w.displayName()} 是${CHAR_NAMES[WP_OWNER[w.type]]}专属武器，${CHAR_NAMES[character]}不能装备。"
+    // v4.80：副武器被动（主副双槽的副槽收益：不切出也生效，快切后按新副武器现算；
+    // 只认合规副武器，+4% 一档与专属机制合计 ≤+12% 披露）
+    private fun subTypeOrNull(): Int = subWeapon?.takeIf { canUseWeapon(it) }?.type ?: -1
+    fun subDmgMul(): Float = if (subTypeOrNull() in intArrayOf(WP_BOW, WP_SPEAR, WP_POISON, WP_BLAST, WP_CHARGE)) 1.04f else 1f
+    fun subRateMul(): Float = if (subTypeOrNull() in intArrayOf(WP_PISTOL, WP_LASER, WP_HOMING)) 1.04f else 1f
+    fun subCritAdd(): Int = if (subTypeOrNull() in intArrayOf(WP_SCATTER, WP_THUNDER)) 4 else 0
+    fun subSpeedMul(): Float = if (subTypeOrNull() in intArrayOf(WP_BOOMERANG, WP_MOONBLADE)) 1.04f else 1f
+    fun subTakenMul(): Float = if (subTypeOrNull() in intArrayOf(WP_GREATSWORD, WP_ICE)) 0.96f else 1f
     // v2.7：armorDef 语义改为「保底防御」——旧单件护甲机制的迁移落点：老存档读入时原
     // armorDef 原值转入此处（armorName 保留为那件旧甲的名字），新四槽总防御 = 保底 + 四槽
     // 之和，老玩家的防御数值一分不丢（减伤公式本身另加了百分比封顶，见 effArmorDef）。
@@ -4027,12 +4091,14 @@ class Game(seed: Long = System.nanoTime()) {
             bondSpeedMul() *   // v3.13：疾风羁绊（移速 +6%，独立乘区）
             (if (impBlessing == BLESS_SPEED) 1.08f else 1f) *   // v1.8：咪噜祝福·疾风
             metaSpeedMul(metaLv[META_SPEED]) * factorSpeedMul() *   // v2.1 疾步；v4.67 重靴 x0.92
+            subSpeedMul() *   // v4.80：副武器被动（移速向）
             terrainPlayerSpeedMul()   // v4.68：碎石/冰面站位现算
 
     private fun effRateMul(): Float = weapon.rateMul * (1f + 0.15f * talentCount(T_RATE)) *
         effModRateMul(weapon) *   // v1.15：疾射机簧（间隔 ×0.85 ⇔ 速率 ÷0.85；v2.3 起经 effMod* 助手）
         effAffixRateMul(weapon) *   // v3.14：词条·疾风/沉重（武器属攻速乘区；无词条恒 1.0）
         attrRateMul() *   // v3.9：灵巧（每点攻速 +1.5%，独立乘区）
+        subRateMul() *   // v4.80：副武器被动（攻速向）
         evoRateMul()   // v3.11：武器进化（间隔 ×0.92 ⇔ 速率 ÷0.92，独立乘区）
     // v2.1：慧眼是 +1.5pt/级的小数加项，故返回值改 Float（与鹰眼镜片的整数 +8pt 直接相加）；
     // 全 0 级时数值与旧 Int 版逐值相同（掷点改 nextFloat()*100，与 nextInt(100) 分布等价）。
@@ -4044,6 +4110,7 @@ class Game(seed: Long = System.nanoTime()) {
             attrCritAdd() +   // v3.9：敏捷（每点 +0.8pt，Float 加项）
             setCritAdd() +   // v2.8：熔火 4 件暴击 +6pt（加项）
             metaCritAdd(metaLv[META_CRIT]) +   // v2.1：慧眼
+            subCritAdd() +   // v4.80：副武器被动（暴击向）
             contractCritAdd()   // v4.55：脆甲契约 +8 个百分点（无契约恒 0）
 
     // ---- 实时战斗状态 ----
@@ -4558,7 +4625,9 @@ class Game(seed: Long = System.nanoTime()) {
         // v3.15：药水改造整局重置（三种新药水零库存、狂暴/护盾瞬时量清零）
         bigPotions = 0; ragePotions = 0; shieldPotions = 0
         rageT = 0f; shieldHp = 0
-        weapon = Weapon(WP_PISTOL, 0, 6)
+        // v4.80：开局主武器 = 本角色专属池第一把（power 按 CHAR_STARTER_POWER 配平）
+        weapon = Weapon(CHAR_WEAPONS[character][0], 0, CHAR_STARTER_POWER[character])
+        sigHitCount = 0
         subWeapon = null; swapCdT = 0f; swapStrikeT = 0f; swapStrikeCdT = 0f; parryCountRun = 0   // v4.3/v4.66：副武器整局重置
         swingT = 0f; swingRangeF = 0f; swingArcF = 0f; parryThisSwing = 0; parryEnergyThisSwing = 0f; parryEnergyResetT = 0f   // v4.67：挥砍几何/挡弹回能封顶残值新局清零（diff审查遗留）
         weaponGainHook?.invoke(weapon.type)   // v3.1：开局初始武器也算「曾装备」
@@ -6344,7 +6413,9 @@ class Game(seed: Long = System.nanoTime()) {
         40 + power * 4 + rarity * (if (rarity >= 3) 45 else 25)
 
     fun rollWeapon(minRarity: Int = 0, rng: Random = rnd): Weapon {
-        val type = rng.nextInt(WP_NAMES.size)   // v1.12：武器池 8 → 12（原写死 8）
+        // v4.80：专属池过滤——仍抽 nextInt(14) 保生成流消耗序列与 v4.79 逐位一致，
+        // 再按奇偶映射到本角色两把专属武器（商店/掉落/宝箱/黑市/扭蛋全走此收口）
+        val type = CHAR_WEAPONS[character][rng.nextInt(WP_NAMES.size) % 2]
         val rarity = rollRarity(minRarity, rng, weapon = true)
         val powerBase = 5 + effFloor() * 2 + rng.nextInt(0, 4)   // v2.9：改读等效层（连战 Boss 掉落武器随轮次长强度，非连战逐值不变）
         val power = (powerBase * RARITY_MUL[rarity]).roundToInt() + rarity * 2
@@ -6621,6 +6692,7 @@ class Game(seed: Long = System.nanoTime()) {
             (if (altarBlessing) ALTAR_BLESS_MUL else 1f) *   // v3.0：祭坛本层祝福（独立乘区，下层失效）
             (if (eliteBlessActive()) ELITE_BLESS_MUL else 1f) *   // v3.18：精英房祈福（现算判定：身处祈福房且未清空，独立乘区）
             contractDmgMul() * factorDmgMul() * terrainDmgMul() *   // v3.26 狂徒契约；v4.67 钝锋 x0.92；v4.68 幽光苔 x1.10
+            subDmgMul() *   // v4.80：副武器被动（伤害向）
             (if (impBlessing == BLESS_POWER) 1.10f else 1f)).roundToInt()   // v1.8：咪噜祝福·蛮力
 
     // ================= 碰撞 =================
@@ -8087,8 +8159,16 @@ class Game(seed: Long = System.nanoTime()) {
             floaters.add(FloatText(m.fx, m.fy - m.radius - 0.85f, 0.8f, "反击！", 0xFF9FD8FF.toInt(), true))
             PlayLogic.COUNTER_DMG_MUL
         } else 1f
+        // v4.80：专属机制——本角色武器直击计数（衍生/技能不计），满 SIG_EVERY 触发
+        // 重击乘区并在扣血后落状态效果（applySignature）。计数确定性、不掷随机。
+        val sigTrigger = if (!fromTalent && (src == -1 || src == SRC_WEAPON) &&
+            weaponAllowedFor(character, snapType)) {
+            sigHitCount++
+            if (sigHitCount >= SIG_EVERY[character]) { sigHitCount = 0; true } else false
+        } else false
+        val sigMul = if (sigTrigger) SIG_MUL[character] else 1f
         var dmg = BalanceLogic.damageAfterFloat(
-            rawDmg * slayerMul * bossHunterMul * firstStrikeMul * iceBMul * counterMul, m.def, rnd.nextFloat())
+            rawDmg * slayerMul * bossHunterMul * firstStrikeMul * iceBMul * counterMul * sigMul, m.def, rnd.nextFloat())
         // 盾卫：正面命中只吃 30%（来袭方向与怪朝向相对即正面）；绕后/侧面全额
         if (m.type == M_SHIELD && angleDiff(fromAngle, m.faceAngle + Math.PI.toFloat()) <= 1.0f) {
             dmg = max(1, (dmg * 0.3f).toInt())
@@ -8199,6 +8279,7 @@ class Game(seed: Long = System.nanoTime()) {
         }
         // 天赋元素附魔（连锁闪电的二次伤害不再触发，避免无限连锁）
         if (!fromTalent) applyTalentEffects(m, dmg, fromAngle)
+        if (sigTrigger && m.hp > 0) applySignature(m, dmg, fromAngle)   // v4.80 专属状态效果
         // 荆棘词缀：反弹 20%（节流 0.5s，圣盾可挡）
         if (!fromTalent && m.affixes and (1 shl AFX_THORNS) != 0 && m.thornsCd <= 0f && state == STATE_PLAYING) {
             m.thornsCd = 0.5f
@@ -8216,6 +8297,38 @@ class Game(seed: Long = System.nanoTime()) {
         // v4.13：熟练归属——致死来源为武器（含链/溅射等武器衍生）记当时主武器型；
         // 技能/天赋/宠物/盟友致死不记（resolvedSrc 与伤害构成同一归属口径）
         if (m.hp <= 0) killMonster(m, if (resolvedSrc == SRC_WEAPON) snapType else -1)   // v4.64 熟练归发射武器
+    }
+
+    /**
+     * v4.80：专属机制状态效果（重击乘区已在 damageMonster 结算，此处只落形态差异：
+     * 击退护盾/减速/连锁/流血/冻结延盟/点燃/回能——每角色一种可感知形态）。
+     * 连锁二次伤害 fromTalent=true 不再计数触发，防递归；只写目标字段/标量池，
+     * 投射物迭代中调用安全（同 applyTalentEffects 口径）。
+     */
+    private fun applySignature(m: Monster, dmg: Int, fromAngle: Float) {
+        floaters.add(FloatText(m.fx, m.fy - m.radius - 0.85f, 0.85f,
+            "✦${SIG_NAMES[character]}", 0xFFF5C542.toInt(), true))
+        when (character) {
+            CHAR_KNIGHT -> { m.kbx += cos(fromAngle) * 3f; m.kby += sin(fromAngle) * 3f
+                shieldHp = max(shieldHp, 2) }
+            CHAR_RANGER -> m.slowT = max(m.slowT, 1.2f)
+            CHAR_MAGE -> {
+                val other = monsters.filter { it !== m && it.hp > 0 &&
+                    hypot(it.fx - m.fx, it.fy - m.fy) <= 2.6f }
+                    .minByOrNull { hypot(it.fx - m.fx, it.fy - m.fy) }
+                if (other != null) damageMonster(other, max(1, (dmg * 0.30f).toInt()),
+                    fromAngle, 1f, 0, fromTalent = true)
+                else energy = min(MAX_ENERGY, energy + 4f)
+            }
+            CHAR_ASSASSIN -> { m.poisonT = max(m.poisonT, 2.5f)
+                m.poisonDps = max(m.poisonDps, dmg * 0.18f) }
+            CHAR_SUMMONER -> { if (m.freezeT <= 0f) m.freezeT = 0.6f
+                if (ally != null) allyT += 1f }
+            CHAR_ALCHEMIST -> { m.burnT = max(m.burnT, 2.5f)
+                m.burnDps = max(m.burnDps, dmg * 0.20f) }
+            CHAR_MECHANIC -> energy = min(MAX_ENERGY, energy + 6f)
+        }
+        spawnParticle(m.fx, m.fy, 0xFFF5C542.toInt(), 8, 2.6f)
     }
 
     /** v4.69：Boss 当前阶段（血量推导，结算口径；bossPhase 字段只是预警标记）。 */
@@ -9048,6 +9161,7 @@ class Game(seed: Long = System.nanoTime()) {
         // 之前（护盾吃放大后的实际将受伤害，与减伤段同口径）；无契约恒 1.0 跳过
         if (contractId == CT_BRITTLE) dmg = max(1, (dmg * CONTRACT_TAKEN_MUL).roundToInt())
         if (hasFactor(FC_CRACKED)) dmg = max(1, (dmg * 1.10f).roundToInt())   // v4.67 裂甲承伤（护甲后、护盾前）
+        if (subTakenMul() < 1f) dmg = max(1, (dmg * subTakenMul()).roundToInt())   // v4.80：副武器被动（承伤向）
         // v3.15：护盾药剂吸收——位置在全部减伤结算（定值抵扣 + 套装/坚韧/羁绊乘区）之后、
         // 扣血之前：护盾吃的是「实际将受伤害」，吸满后剩余才扣血；全额吸收时 dmg=0，
         // 下方吸血词缀按 dmg=0 结算（玩家没掉血、攻击者不回血），口径自洽。
@@ -10756,7 +10870,8 @@ class Game(seed: Long = System.nanoTime()) {
                 // v2.6：宝箱自带下限（密室箱 minRarity=稀有）与试炼下限取大
                 val trialMin = max(c.minRarity, if (trialActive) TRIAL_CHEST_MIN_RARITY else 0)
                 var tries = 0
-                while (choices.size < 3 && tries++ < 12) {
+                // v4.80：专属池只有 2 种类型，三选一至多 2 种不同、第三格同型不同件
+                while (choices.size < 2 && tries++ < 12) {
                     val w = rollWeapon(minRarity = max(trialMin,
                         if (floor >= 4 && rnd.nextFloat() < 0.4f) 1 else 0))
                     if (choices.none { it.type == w.type }) choices.add(w)
@@ -10886,6 +11001,7 @@ class Game(seed: Long = System.nanoTime()) {
     /** 武器箱选择：w=null 表示放弃（保持当前武器）。原武器会掉在脚下可再换回。 */
     fun resolveWeaponChoice(w: Weapon?) {
         if (pendingEvent != EV_WEAPON_CHEST) return
+        if (w != null && !canUseWeapon(w)) { say(weaponLockText(w)); return }
         if (w != null) {
             stripModsToBag(weapon)   // v1.15：旧武器改装件先回背包再离手
             dropCurrentWeaponAtPlayer()
@@ -10939,7 +11055,9 @@ class Game(seed: Long = System.nanoTime()) {
         if (pendingEvent != EV_WEAPON_DROP || item == null || item.weapon == null) {
             pendingEvent = EV_NONE; paused = false; return
         }
-        if (take) {
+        if (take && !canUseWeapon(item.weapon!!)) {
+            say(weaponLockText(item.weapon!!))
+        } else if (take) {
             stripModsToBag(weapon)   // v1.15：旧武器改装件回背包（留在原地的旧武器空槽）
             val old = weapon
             weapon = item.weapon!!
@@ -10980,6 +11098,7 @@ class Game(seed: Long = System.nanoTime()) {
     fun backpackEquipWeapon(idx: Int): Boolean {
         val e = backpack.getOrNull(idx) ?: return false
         val w = e.weapon ?: return false
+        if (!canUseWeapon(w)) { say(weaponLockText(w)); return false }   // v4.80 专属校验
         stripModsToBag(weapon)
         val old = weapon
         weapon = w
@@ -11035,6 +11154,7 @@ class Game(seed: Long = System.nanoTime()) {
     fun setSubWeaponFromBackpack(idx: Int): Boolean {
         val e = backpack.getOrNull(idx) ?: return false
         val w = e.weapon ?: return false
+        if (!canUseWeapon(w)) { say(weaponLockText(w)); return false }   // v4.80 专属校验
         val old = subWeapon
         subWeapon = w
         if (old != null) backpack[idx] = BackpackEntry.ofWeapon(old) else backpack.removeAt(idx)
@@ -11062,6 +11182,7 @@ class Game(seed: Long = System.nanoTime()) {
      */
     fun swapWeapons(): Boolean {
         val sub = subWeapon ?: return false
+        if (!canUseWeapon(sub)) { say(weaponLockText(sub)); return false }   // v4.80 专属校验
         if (state != STATE_PLAYING || paused || pendingEvent != EV_NONE) return false
         if (swapCdT > 0f) { swapBufferT = PlayLogic.SWAP_BUFFER_S; return false }   // v4.78 缓冲
         subWeapon = weapon
@@ -11413,6 +11534,7 @@ return "$name 已离队。"
             0 -> {
                 val w = shopWeapon
                 if (w == null || shopWeaponSold) "武器已经卖掉了。"
+                else if (!canUseWeapon(w)) weaponLockText(w)   // v4.80 专属校验（不扣金）
                 else if (gold < shopPrice(shopWeaponPrice)) "金币不够（需要 ${shopPrice(shopWeaponPrice)}）。"   // v3.26：实价走 shopPrice 收口
                 else {
                     gold -= shopPrice(shopWeaponPrice)
@@ -11497,6 +11619,8 @@ return "$name 已离队。"
         if (!hasBlackMarket || index !in blackGoods.indices) return "影商已经不在了。"
         val good = blackGoods[index]
         if (good.sold) return "这件已经卖掉了。"
+        if (good.kind == BM_WEAPON && good.weapon != null && !canUseWeapon(good.weapon!!))
+            return weaponLockText(good.weapon!!)   // v4.80 专属校验（不扣金）
         if (good.kind == BM_ELIXIR && elixirCount(ELIX_BIG) >= elixirCap(ELIX_BIG))
             return "${ELIX_NAMES[ELIX_BIG]}已满（上限 ${elixirCap(ELIX_BIG)} 瓶），买不了了。"
         if (gold < good.price) return "金币不够（需要 ${good.price}）。"
@@ -12566,14 +12690,16 @@ return "$name 已离队。"
      *  产物 power/属性条/词条与 rollWeapon 同公式同分布（等效层锚定合成时所在层），
      *  满耐久进背包；史诗/传说层锁与 v4.60 入池同口径，不绕高级武器门槛。 */
     fun craftWeapon(rarity: Int, type: Int = -1): Int {
+        // v4.80：合成只能合本角色专属武器（指定他角色类型返回 4 不扣料；随机在池内）
         if (rarity !in 1..4 || type !in -1 until WP_NAMES.size) return 4
+        if (type >= 0 && !weaponAllowedFor(character, type)) return 4
         if (effFloor() < craftFloorReq(rarity)) return 3
         if (backpackFree() <= 0) return 2
         if (!craftGearAffordable(rarity, false)) return 1
         ironOre -= CRAFT_WEAPON_ORE[rarity]
         leather -= CRAFT_WEAPON_LEATHER[rarity]
         essence -= CRAFT_WEAPON_ESSENCE[rarity]
-        val t = if (type >= 0) type else rnd.nextInt(WP_NAMES.size)
+        val t = if (type >= 0) type else CHAR_WEAPONS[character][rnd.nextInt(WP_NAMES.size) % 2]
         val powerBase = 5 + effFloor() * 2 + rnd.nextInt(0, 4)
         val power = (powerBase * RARITY_MUL[rarity]).roundToInt() + rarity * 2
         var crit = 0; var rateMul = 1f; var energyMul = 1f
@@ -13283,6 +13409,9 @@ return "$name 已离队。"
         // 原野物件位置不入档，读档按 WorldLogic 确定性布局重算。
         sb.append(';').append("${if (worldInCave) 1 else 0},$worldLandmarkMask,$worldGatherMask," +
             "${if (worldCampRested) 1 else 0},$worldCavesCleared")
+        // v4.80：尾部专属机制段（parts[52]：命中计数）——52 段旧档缺省 0 零迁移；
+        // 主副武器本体仍在玩家段/parts[37]，副槽旧档缺省空槽口径不变。
+        sb.append(';').append(sigHitCount.toString())
         return sb.toString()
     }
 
@@ -13547,6 +13676,13 @@ return "$name 已离队。"
                 if (nMode != MODE_WORLD &&
                     (nWorldInCave || nWorldLandmarkMask != 0 || nWorldGatherMask != 0 ||
                         nWorldCampRested || nWorldCaves != 0)) bad()
+            }
+            // v4.80：专属机制段（parts[52]）——旧档缺省 0；越界（负数或 ≥触发间隔
+            // 上限 6）判损坏（计数触发即归零，合法值恒 0..5）。
+            var nSigHit = 0
+            if (parts[0] == "v14" && parts.size > 52 && parts[52].isNotEmpty()) {
+                nSigHit = parts[52].toInt()
+                if (nSigHit !in 0..5) bad()
             }
             // v2.4：试炼段（v11 尾部 parts[20]：trialActive,trialNext,trialStairsX,trialStairsY）
             // 须在解析怪物之前定下 trialActive——makeMonster 的试炼乘区靠它复现 maxHp/atk；
@@ -14423,6 +14559,15 @@ return "$name 已离队。"
             // 重抽计价与快切 CD 是瞬时量，读档归零（draft 本体不入档、读档重开）
             sealedTalents.clear(); sealedTalents.addAll(nSealed)
             subWeapon = nSubWeapon
+            sigHitCount = nSigHit   // v4.80（52 段旧档缺省 0）
+            // v4.80 旧档转换：主/副/背包中不合规武器自动转换为本角色专属武器
+            // （类型按奇偶映射、其余字段全保留，不丢档不贬值；新档恒合规零触发）
+            weapon.type = convertWeaponTypeFor(character, weapon.type)
+            subWeapon?.let { it.type = convertWeaponTypeFor(character, it.type) }
+            for (e in backpack) e.weapon?.let { it.type = convertWeaponTypeFor(character, it.type) }
+            for (item in items) item.weapon?.let { it.type = convertWeaponTypeFor(character, it.type) }
+            shopWeapon?.let { it.type = convertWeaponTypeFor(character, it.type) }
+            for (g in blackGoods) g.weapon?.let { it.type = convertWeaponTypeFor(character, it.type) }
             draftRerollCount = 0; swapCdT = 0f; swapStrikeT = 0f; swapStrikeCdT = 0f   // v4.66：切入窗口瞬时量读档清零
             swingT = 0f; swingRangeF = 0f; swingArcF = 0f; parryThisSwing = 0; parryEnergyThisSwing = 0f; parryEnergyResetT = 0f   // v4.67：挥砍几何/回能封顶残值读档清零
             // v3.15：药水改造落定（无对应段的旧档为零库存）；狂暴/护盾是瞬时量不入档，
@@ -14458,6 +14603,7 @@ return "$name 已离队。"
             resetRunStats()   // v4.64：读档统一重置输出统计（防热切换串档）
             // v4.64：武器箱三选一待选恢复——保持暂停、重开原面板（候选原样）
             if (nChestWeapons != null) {
+                for (w in nChestWeapons) w.type = convertWeaponTypeFor(character, w.type)   // v4.80 旧档候选转换
                 eventWeapons = nChestWeapons; eventArmor = nChestArmor
                 eventArmorSlot = nChestArmorSlot
                 pendingEvent = EV_WEAPON_CHEST; paused = true

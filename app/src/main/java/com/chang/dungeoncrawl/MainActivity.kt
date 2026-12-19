@@ -3506,7 +3506,7 @@ class MainActivity : Activity() {
             if (subW != null) {
                 val subCard = UiKit.listCard(this, accent = Game.RARITY_COLORS[subW.rarity])
                 subCard.addView(TextView(this).apply {
-                    text = "⇄ 副武器：${subW.displayName()}（点快切钮双持轮换：切后 2 秒内首击 +12%；近战挥砍可格挡弹幕回能量）"
+                    text = "⇄ 副武器：${subW.displayName()}（被动：${Game.subPassiveText(subW.type)}；点快切钮双持轮换：切后 2 秒内首击 +12%；近战挥砍可格挡弹幕回能量）"
                     textSize = UiKit.textSmall
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(Game.RARITY_COLORS[subW.rarity])
@@ -3603,17 +3603,24 @@ class MainActivity : Activity() {
                     setTextColor(UiKit.textMain)
                 })
                 content.addView(detailCard)
-                content.addView(dialogJellyButton("装备", primary = true) {
+                val wpLocked = w != null && !game.canUseWeapon(w)   // v4.80 专属校验
+                val equipBtn = dialogJellyButton(
+                    if (wpLocked) "装备（${Game.CHAR_NAMES[Game.WP_OWNER[w!!.type]]}专属，不能装备）" else "装备",
+                    primary = true) {
                     if (w != null) game.backpackEquipWeapon(idx) else game.backpackEquipArmor(idx)
                     refresh()
-                })
+                }
+                if (wpLocked) { equipBtn.isEnabled = false; equipBtn.alpha = UiKit.disabledAlpha }
+                content.addView(equipBtn)
                 // v4.3：设为副武器（仅武器）——整件移出背包不占格，已有副武器则互换回原格
                 if (w != null) {
-                    content.addView(dialogJellyButton(
+                    val subBtn = dialogJellyButton(
                         "设为副武器" + (game.subWeapon?.let { "（与当前副武器 ${it.displayName()} 互换）" } ?: "")) {
                         game.setSubWeaponFromBackpack(idx)
                         refresh()
-                    })
+                    }
+                    if (!game.canUseWeapon(w)) { subBtn.isEnabled = false; subBtn.alpha = UiKit.disabledAlpha }
+                    content.addView(subBtn)
                 }
                 // v4.61：分解为铁矿石（按品质 1..5 颗，改装件自动卸回背包）
                 content.addView(dialogJellyButton(
@@ -3678,9 +3685,13 @@ class MainActivity : Activity() {
                     afford && !full) { game.craftPotion(kind) }
             }
             content.addView(UiKit.sectionHeader(this, "武器合成（品质定档，词条随机）"))
+            // v4.80：合成类型只在随机/本角色两把专属武器间循环（他角色类型不可选）
+            if (craftWeaponType >= 0 && !Game.weaponAllowedFor(game.character, craftWeaponType))
+                craftWeaponType = -1
             content.addView(dialogJellyButton(
-                "武器类型：${if (craftWeaponType < 0) "随机" else Game.WP_NAMES[craftWeaponType]}（点按切换）") {
-                craftWeaponType = if (craftWeaponType + 1 >= Game.WP_NAMES.size) -1 else craftWeaponType + 1
+                "武器类型：${if (craftWeaponType < 0) "随机（专属池）" else Game.WP_NAMES[craftWeaponType]}（点按切换）") {
+                val pool = Game.CHAR_WEAPONS[game.character]
+                craftWeaponType = when (craftWeaponType) { -1 -> pool[0]; pool[0] -> pool[1]; else -> -1 }
                 showCraft()
             })
             for (rarity in 1..4) {
@@ -4780,14 +4791,15 @@ class MainActivity : Activity() {
                 val done = if (codexHas(CODEX_EVO_KEY, t)) "✨ 已进化过$cur\n" else ""
                 "\n${done}进化二选一（伤害 +25% · 出手更快）：\n· 觉醒：${Game.EVO_DESC[t]}\n· 狂怒：${Game.EVO_B_DESC[t]}"
             } else ""
-            val wpChips = mutableListOf("威力 ×$mulText" to UiKit.gold)
+            val wpChips = mutableListOf("威力 ×$mulText" to UiKit.gold,
+                "${Game.CHAR_NAMES[Game.WP_OWNER[t]]}专属" to UiKit.treeElem)   // v4.80
             if (unlocked && codexHas(CODEX_EVO_KEY, t)) wpChips.add("✨已觉醒" to UiKit.treeElem)
             // v4.13：熟练行（等级/累计击杀/进度/伤害加成）+ Lv≥1 时加熟练 chip
             val masteryMark = if (unlocked) "\n${game.masteryLine(t)}" else ""
             if (unlocked && game.masteryLv(t) > 0)
                 wpChips.add("🎖熟练 Lv.${game.masteryLv(t)}" to UiKit.gold)
             codexTextBlock(list, Game.WP_NAMES[t], unlocked,
-                "${Game.WP_CODEX[t]}$evoMark$masteryMark", "曾装备这件武器后解锁",
+                "${Game.WP_CODEX[t]}\n专属：${Game.CHAR_NAMES[Game.WP_OWNER[t]]}·${Game.SIG_NAMES[Game.WP_OWNER[t]]}（每${Game.SIG_EVERY[Game.WP_OWNER[t]]}次命中${Game.SIG_DESC[Game.WP_OWNER[t]]}）；作副武器被动：${Game.subPassiveText(t)}$evoMark$masteryMark", "曾装备这件武器后解锁",
                 accent = UiKit.gold, chips = wpChips, index = t, icon = itemIconView(Weapon(t, 3, 50), null))
         }
     }
