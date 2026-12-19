@@ -11213,6 +11213,14 @@ class Game(seed: Long = System.nanoTime()) {
         floor++
         generateFloor()
         floorChanged = true
+        // v4.87：无尽爬塔里程碑——进入里程碑层（10倍数/25·75…）发金币犒赏，
+        // 基础值 TowerLogic.rewardGold（封顶240）走 addGold 漏斗；下楼单向、
+        // 每档每局至多一次（读档回下楼前重下同层属存档回滚口径，同试炼犒赏）。
+        // 不掷随机、不耗生成流/战斗流（generateFloor 已完成才发）。
+        if (isEndless() && TowerLogic.isMilestone(floor)) {
+            val g = addGold(TowerLogic.rewardGold(floor))
+            say("🏔 爬塔里程碑：第 $floor 层！犒赏 +$g 金币。")
+        }
         // v4.0：远征抉择点（到达 5 的倍数层）——先冻住游戏，MainActivity 在 refreshHud
         // 里见 expeditionChoicePending 弹框落定（继续→解冻、撤离→终局）；抉择落定层
         // expLastChoiceFloor 保证同层不重弹、抉择点强杀重进会重新弹（现算量判定）。
@@ -15643,7 +15651,7 @@ object SaveCode {
     // 未登记者导出照带、导入被跳过——宁可漏带新键，不可类型错配崩启动）
     private val STRING_KEYS = setOf(
         "meta_run_snapshot", "meta_run_id", "meta_paid_run_id", "daily_streak_last",
-        "meta_paid_keys") + RUN_KEYS
+        "meta_paid_keys", "tower_board") + RUN_KEYS
     private val LONG_KEYS = setOf("codex_talent")
     private val BOOL_KEYS = setOf(
         "imp_met", "pet_on", "pet_evo_unlocked", "sfx_on", "music_on",
@@ -16197,6 +16205,106 @@ object StoryLogic {
         if (total <= 0) "" else "${cur.coerceIn(0, total - 1) + 1}/$total · 轻点任意处继续"
 }
 
+
+/**
+ * v4.87 无尽爬塔纯逻辑层：审计——无尽已有无限下潜/endless_deepest 单条最佳/
+ * 名人堂单条无尽榜/30·50层成就/每10层Boss轮换，真缺口是「历史最佳局次列表」
+ * 与「爬塔里程碑目标/奖励/结算名次」。本层只做本地爬塔榜（Top10，prefs
+ * tower_board，不入游戏存档、旧 prefs 无键=空榜零迁移）+ 里程碑判定/金币
+ * 公式/目标文案，文案与结算常量同源，JVM 可测；不掷随机、不耗生成流/战斗流。
+ * 排序：层数降序、同层击杀降序、同层同杀先达者（日期早）在前；种子局入榜
+ * 带标注（同名人堂口径），endless_deepest 纪录键仍不认种子局（口径不变）。
+ */
+object TowerLogic {
+    const val BOARD_KEY = "tower_board"
+    const val BOARD_MAX = 10
+    const val REWARD_BASE = 40
+    const val REWARD_PER_FLOOR = 4
+    const val REWARD_CAP = 240
+
+    data class Entry(val floor: Int, val kills: Int, val char: Int, val diff: Int,
+                     val date: String, val seeded: Boolean)
+
+    fun entryValid(e: Entry): Boolean =
+        e.floor in 1..9999 && e.kills in 0..999999 &&
+            e.char in Game.CHAR_NAMES.indices && e.diff in Game.DIFF_NAMES.indices &&
+            e.date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) &&
+            runCatching { java.time.LocalDate.parse(e.date) }.isSuccess   // v4.87审查P2: 日期语义校验(9999-99-99整榜作废)
+
+    /** 编码：条目间 '/'、字段间 ','（层,杀,角色,难度,日期,种子0/1）。 */
+    fun encodeBoard(list: List<Entry>): String =
+        list.filter { entryValid(it) }.take(BOARD_MAX).joinToString("/") {
+            "${it.floor},${it.kills},${it.char},${it.diff},${it.date},${if (it.seeded) 1 else 0}"
+        }
+
+    /** 解码：任一条目格式/范围不过整榜作废返回空（篡改不崩、同名人堂口径）；
+     *  合法榜重排并截 Top10（防手改 prefs 塞超量/乱序）。 */
+    fun decodeBoard(s: String?): List<Entry> {
+        if (s.isNullOrEmpty()) return emptyList()
+        val out = ArrayList<Entry>()
+        for (tok in s.split("/")) {
+            val f = tok.split(",")
+            if (f.size != 6) return emptyList()
+            val fl = f[0].toIntOrNull() ?: return emptyList()
+            val ki = f[1].toIntOrNull() ?: return emptyList()
+            val ch = f[2].toIntOrNull() ?: return emptyList()
+            val di = f[3].toIntOrNull() ?: return emptyList()
+            if (f[5] != "0" && f[5] != "1") return emptyList()
+            val e = Entry(fl, ki, ch, di, f[4], f[5] == "1")
+            if (!entryValid(e)) return emptyList()
+            out.add(e)
+        }
+        return sorted(out).take(BOARD_MAX)
+    }
+
+    fun sorted(list: List<Entry>): List<Entry> = list.sortedWith(
+        compareByDescending<Entry> { it.floor }
+            .thenByDescending { it.kills }
+            .thenBy { it.date })
+
+    /** 入榜：返回 (新榜, 名次1..10；未进榜=-1)。非法条目不入榜原样返回。
+     *  同层同杀新局排在先达者之后（稳定排序+日期升序双保险）。 */
+    fun insert(list: List<Entry>, e: Entry): Pair<List<Entry>, Int> {
+        if (!entryValid(e)) return sorted(list).take(BOARD_MAX) to -1
+        val merged = sorted(list + e).take(BOARD_MAX)
+        // v4.87审查P2: 名次按「排在本局之前者」计数——完全等值旧条目在前,
+        // indexOf 会误报靠前名次/榜满等值谎报入榜; 计数口径与排序同源。
+        val before = list.count { o ->
+            o.floor > e.floor || (o.floor == e.floor && o.kills > e.kills) ||
+                (o.floor == e.floor && o.kills == e.kills && o.date <= e.date)
+        }
+        return merged to if (before < BOARD_MAX) before + 1 else -1
+    }
+
+    /** 里程碑层：10 的倍数，或 25/75/125…（每 50 层中点加一档）。 */
+    fun isMilestone(floor: Int): Boolean =
+        floor >= 10 && (floor % 10 == 0 || floor % 50 == 25)
+
+    /** 下一里程碑（严格大于当前层；当前正在里程碑层则指下一档）。 */
+    fun nextMilestone(floor: Int): Int {
+        var f = maxOf(floor, 0) + 1
+        while (!isMilestone(f)) f++
+        return f
+    }
+
+    /** 里程碑金币（基础值，走 addGold 漏斗、难度/贪婪等乘区照常叠加）：
+     *  min(240, 40+4×层)，非里程碑层 0。10层80/25层140/50层起封顶240。 */
+    fun rewardGold(floor: Int): Int =
+        if (isMilestone(floor)) minOf(REWARD_CAP, REWARD_BASE + REWARD_PER_FLOOR * floor) else 0
+
+    /** 目标条爬塔段（与里程碑判定同源）。 */
+    fun goalText(floor: Int): String {
+        val next = nextMilestone(floor)
+        return if (isMilestone(floor)) "爬塔里程碑第${floor}层·下一档${next}层"
+        else "爬塔下一里程碑${next}层(差${next - floor})"
+    }
+
+    /** 榜单行文案（名人堂/结算共用，角色/难度名同源表）。 */
+    fun entryLine(rank: Int, e: Entry): String =
+        "#$rank 第${e.floor}层 · ${e.kills}杀 · ${Game.CHAR_NAMES[e.char]} · " +
+            "${Game.DIFF_NAMES[e.diff]} · ${e.date}" + if (e.seeded) " · 种子局" else ""
+}
+
 object GuideLogic {
     const val STEP_COUNT = 3
     const val MASK_ALL = 0b111
@@ -16334,7 +16442,8 @@ object ObjectiveLogic {
         visited: Int, total: Int, exitVisited: Boolean, questShort: String,
         hpFrac: Float, potions: Int, challengeActive: Boolean,
         world: Boolean = false, worldInCave: Boolean = false,   // v4.79：大地图目标文案
-        worldRegion: Int = 0, worldTier: Int = 1                 // v4.82：区域/界门提示
+        worldRegion: Int = 0, worldTier: Int = 1,                // v4.82：区域/界门提示
+        endless: Boolean = false, floor: Int = 1                 // v4.87：爬塔里程碑目标
     ): String {
         val main = when {
             challengeActive -> "限时清房！"
@@ -16355,6 +16464,7 @@ object ObjectiveLogic {
         if (hpFrac in 0.01f..LOW_HP_FRAC && potions > 0) sb.append("⚠血低喝药 · ")
         sb.append("目标：").append(main)
         if (!rush && !world && total > 0) sb.append(" · 探索 ").append(visited).append('/').append(total)
+        if (endless) sb.append(" · ").append(TowerLogic.goalText(floor))   // v4.87
         if (questShort.isNotEmpty()) sb.append(" · ").append(questShort)
         return sb.toString()
     }

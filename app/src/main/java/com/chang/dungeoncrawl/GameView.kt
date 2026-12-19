@@ -4509,7 +4509,8 @@ class GameView(context: Context, private val game: Game) : View(context) {
             questShort = questShort, hpFrac = hpFrac, potions = potions,
             challengeActive = game.challengeState == Game.CHALLENGE_STATE_ACTIVE,
             world = game.isWorld(), worldInCave = game.worldInCave,
-            worldRegion = game.worldRegion, worldTier = game.floor)
+            worldRegion = game.worldRegion, worldTier = game.floor,
+            endless = game.isEndless(), floor = game.floor)   // v4.87
         val text = ObjectiveLogic.fitText(rawText, 36)
         val oldAlign = textPaint.textAlign
         textPaint.textAlign = Paint.Align.LEFT

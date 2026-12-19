@@ -117,6 +117,7 @@ class MainActivity : Activity() {
     private lateinit var challengeBtn: Button   // v4.48：开始画面「导入挑战码」入口（同种子对照）
     // v2.1：最近一局结算发放的残响与发放后余额（recordRunEnd 写入、showEndDialog 展示）
     private var lastShardsEarned = 0
+    private var lastTowerRank = -1   // v4.87：本局无尽爬塔榜名次（1..10，-1=未入榜/非无尽/重复结算）
     // v3.26：最近一局契约带来的残响加成额（带契约结算 − 同参数无契约结算；非血税契约恒 0）
     private var lastContractBonus = 0
     private var lastFactorBonus = 0   // v4.67：因子残响加成（展示量）
@@ -1015,6 +1016,7 @@ class MainActivity : Activity() {
             (paidKey in paidSet || rid == prefs.getString("meta_paid_run_id", null))
         val freshRun = paidKey != null && !alreadyPaid
         lastShardsEarned = 0
+        lastTowerRank = -1   // v4.87
         lastContractBonus = 0   // v3.26：本局契约残响加成（展示量，结算页用；发放块内算）
         lastFactorBonus = 0   // v4.67：因子加成展示量同口径
         lastWeeklyBonus = 0   // v4.9：本局脆皮周残响加成（展示量，结算页用；发放块内算）
@@ -1208,6 +1210,16 @@ class MainActivity : Activity() {
             if (!game.seededRun) {
             if (game.floor > prefs.getInt("endless_deepest", 0)) e.putInt("endless_deepest", game.floor)
             if (game.kills > prefs.getInt("endless_kills", 0)) e.putInt("endless_kills", game.kills)
+            }
+            // v4.87：无尽爬塔榜入榜——freshRun 防重（重复结算不灌榜），种子局
+            // 入榜带标注（同名人堂口径）；名次存 lastTowerRank 供结算页展示。
+            if (freshRun) {
+                val entry = TowerLogic.Entry(game.floor, game.kills, game.character,
+                    game.difficulty, java.time.LocalDate.now().toString(), game.seededRun)
+                val (board, rank) = TowerLogic.insert(
+                    TowerLogic.decodeBoard(prefs.getString(TowerLogic.BOARD_KEY, null)), entry)
+                lastTowerRank = rank
+                e.putString(TowerLogic.BOARD_KEY, TowerLogic.encodeBoard(board))
             }
             // v2.5：无尽层数成就
             if (freshRun && game.floor >= 30) settleAch(Game.ACH_ENDLESS30)
@@ -2383,10 +2395,14 @@ class MainActivity : Activity() {
         if (selectedMode == Game.MODE_ENDLESS) {
             val deep = prefs.getInt("endless_deepest", 0)
             val kills = prefs.getInt("endless_kills", 0)
+            val towerTop = TowerLogic.decodeBoard(
+                prefs.getString(TowerLogic.BOARD_KEY, null)).firstOrNull()
             bestView.text = if (deep > 0) {
-                "最佳纪录（无尽）：到达第 $deep 层 · 单局击杀 $kills · 裂隙没有尽头。"
+                "最佳纪录（无尽）：到达第 $deep 层 · 单局击杀 $kills" +
+                    (if (towerTop != null) " · 爬塔榜首 ${towerTop.floor}层/${towerTop.kills}杀" else "") +
+                    " · 裂隙没有尽头。"
             } else {
-                "无尽模式：20 层之后继续下潜，看看你能走多深。"
+                "无尽爬塔：无限下潜拼最深层，10/25 层里程碑有金币犒赏，成绩进本地爬塔榜 Top${TowerLogic.BOARD_MAX}。"
             }
             return
         }
@@ -5255,6 +5271,35 @@ class MainActivity : Activity() {
                 setPadding(0, dp(14), 0, dp(6))
             })
         }
+        // v4.87：无尽爬塔榜（本地 Top10 历史最佳局次，与上方单条最佳榜分工：
+        // 上方记单值纪录，此处记整局名次；自 v4.87 起记录，不追溯旧局）
+        list.addView(TextView(this).apply {
+            text = "🏔 无尽爬塔榜（Top${TowerLogic.BOARD_MAX} · 自 v4.87 起记录）"
+            textSize = UiKit.textBody
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(UiKit.gold)
+            setPadding(0, dp(12), 0, dp(4))
+        })
+        val towerBoard = TowerLogic.decodeBoard(prefs.getString(TowerLogic.BOARD_KEY, null))
+        if (towerBoard.isEmpty()) {
+            list.addView(TextView(this).apply {
+                text = "暂无爬塔纪录——打一局无尽，来留名。"
+                textSize = UiKit.textSmall
+                setTextColor(UiKit.textSub)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, dp(6))
+            })
+        } else {
+            towerBoard.forEachIndexed { i, e ->
+                val card = UiKit.listCard(this, accent = if (i == 0) UiKit.gold else null)
+                card.addView(TextView(this).apply {
+                    text = TowerLogic.entryLine(i + 1, e)
+                    textSize = UiKit.textBody
+                    setTextColor(UiKit.textMain)
+                })
+                list.addView(card)
+            }
+        }
         panel.addView(UiKit.listScroll(this, list))
         val dialogRef = arrayOfNulls<Dialog>(1)
         panel.addView(dialogJellyButton("完成", primary = true) { dialogRef[0]?.dismiss() })
@@ -6539,6 +6584,12 @@ class MainActivity : Activity() {
                     "存入撤离：未存远征残响 ${game.expShards} × 倍率 ${game.expeditionMultLabel()}，全额带回。"
                 else
                     "未存远征残响 ${game.expShards}，战死只带回三成——其余的，深渊收下了。"
+                notes += "战绩已记入纪录。"
+            }
+            game.isEndless() -> {
+                notes += if (lastTowerRank > 0)
+                    "🏔 爬塔榜第 $lastTowerRank 名（本地 Top${TowerLogic.BOARD_MAX}，名人堂可看全榜）。"
+                else "🏔 未进爬塔榜 Top${TowerLogic.BOARD_MAX}——再深一点，榜上有名。"
                 notes += "战绩已记入纪录。"
             }
             else -> notes += "战绩已记入纪录。"
