@@ -11074,9 +11074,13 @@ return ap
 * v4.70 扭蛋一抽（商人面板调用）：扣金、战斗流掷点、保底计数维护。
 * 返回结果文案（金币不足不扣不掷）。装备落地拾取不强制换装。
 */
-fun pullGacha(): String {
+// v4.73：最近一抽结构化分类（0武器/1防具/2药剂/3材料/4药水返金，-1未抽/金币不足）
+// ——pullGachaTimes 汇总改读此值，不再按中文文案 contains 分类（文案改字即错分）。
+var lastGachaKind = -1
+    private set
+fun pullGacha(quiet: Boolean = false): String {
 val price = gachaPrice()
-if (gold < price) return "金币不够（扭蛋需要 $price）。"
+if (gold < price) { lastGachaKind = -1; return "金币不够（扭蛋需要 $price）。" }
 gold -= price; gachaPulls++
 val pityNow = gachaPity >= GACHA_PITY_AT
 val roll = rnd.nextInt(100)
@@ -11105,8 +11109,9 @@ if (potions < potionCap()) { potions++; "扭蛋开出治疗药水×1，并返 $G
 else "药水包已满，扭蛋返 $GACHA_REFUND 金币。"}
 }
 gachaPity = if (kind <= 1) 0 else min(GACHA_PITY_AT, gachaPity + 1)
-say("🎰 $msg（保底进度 $gachaPity/$GACHA_PITY_AT）")
-sfx("levelup")
+lastGachaKind = kind
+// v4.73：连抽 quiet 时逐抽不播报/不响音效，只由汇总说一次（播报合并，防刷屏）
+if (!quiet) { say("🎰 $msg（保底进度 $gachaPity/$GACHA_PITY_AT）"); sfx("levelup") }
 return msg + "（保底 $gachaPity/$GACHA_PITY_AT）"
 }
 
@@ -11118,14 +11123,10 @@ val want = times.coerceIn(1, 10)
 var done = 0; var wp = 0; var ar = 0; var el = 0; var mat = 0; var pot = 0
 while (done < want) {
 if (gold < gachaPrice()) break
-val msg = pullGacha()
+pullGacha(quiet = true) // v4.73：逐抽静默，汇总播报一次（Toast/日志合并）
 done++
-when {
-msg.contains("开出武器") -> wp++
-msg.contains("开出防具") -> ar++
-msg.contains("材料包") -> mat++
-msg.contains("治疗药水") || msg.contains("药水包已满") -> pot++
-else -> el++
+when (lastGachaKind) { // v4.73：结构化分类，不再 contains 中文文案
+0 -> wp++; 1 -> ar++; 3 -> mat++; 4 -> pot++; else -> el++
 }
 }
 if (done == 0) return "金币不够（扭蛋需要 ${gachaPrice()}/抽）。"
@@ -11135,7 +11136,9 @@ if (ar > 0) parts += "防具×$ar"
 if (el > 0) parts += "药剂×$el"
 if (mat > 0) parts += "材料包×$mat"
 if (pot > 0) parts += "药水/返金×$pot"
-return "扭蛋连抽 $done/$want 抽：${parts.joinToString("、")}（装备已散落在脚下，保底 $gachaPity/$GACHA_PITY_AT）"
+val summary = "扭蛋连抽 $done/$want 抽：${parts.joinToString("、")}（装备已散落在脚下，保底 $gachaPity/$GACHA_PITY_AT）"
+say("🎰 $summary"); sfx("levelup") // v4.73：连抽只播报/响一次
+return summary
 }
 
 /** v4.70 雇佣本层展示职业（商人面板）：扣金、快照血量/伤害、生成随从。 */
@@ -13253,8 +13256,13 @@ return "$name 已离队。"
             if ("n" in present) nGachaPulls = (kv["n"] ?: 0).coerceIn(0, 99999)
             if ("x" in present) nMercCrossed = kv["x"] == 1
             if (present.any { it in setOf("k", "h", "m", "d") }) {
-            val kk = kv["k"] ?: -1; val hh = kv["h"] ?: 0
-            val mm = kv["m"] ?: 0; val dd = kv["d"] ?: 0
+            // v4.73：佣兵组逐键覆盖位置段镜像（国际版审查 P1：旧口径缺一键整组清零，
+            // 残缺段误杀镜像完好佣兵）；仅键存在才覆盖、存在但不可解析按非法值参与
+            // 整组校验，组合非法仍只清佣兵不判整档损坏。正常写档恒写全键，零影响。
+            val kk = if ("k" in present) kv["k"] ?: -1 else nMercKind
+            val hh = if ("h" in present) kv["h"] ?: 0 else nMercHp
+            val mm = if ("m" in present) kv["m"] ?: 0 else nMercMaxHp
+            val dd = if ("d" in present) kv["d"] ?: 0 else nMercDmg
             if (kk in MERC_NAMES.indices && hh in 1..99999 && mm in hh..99999 && dd in 1..99999) {
             nMercKind = kk; nMercHp = hh; nMercMaxHp = mm; nMercDmg = dd
             } else { nMercKind = -1; nMercHp = 0; nMercMaxHp = 0; nMercDmg = 0 }

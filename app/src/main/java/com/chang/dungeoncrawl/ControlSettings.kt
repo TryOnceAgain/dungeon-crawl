@@ -53,6 +53,8 @@ object ControlSettings {
     private const val KEY_FONT_TIER = "ctl_font_tier"
     private const val KEY_HAPTIC_TIER = "ctl_haptic_tier"
     private const val KEY_REDUCE_FLASH = "ctl_reduce_flash"
+    // v4.73：皮肤脚下光环开关（默认开，纯渲染；关=不画光环，染色本体不受影响）
+    private const val KEY_SKIN_AURA = "ctl_skin_aura"
 
     var reduceShake = false
         private set
@@ -79,6 +81,8 @@ object ControlSettings {
     var hapticTier = A11yLogic.HAPTIC_DEFAULT_TIER
         private set
     var reduceFlash = false
+        private set
+    var skinAura = true
         private set
 
     var opacity = OPACITY_DEFAULT
@@ -127,6 +131,7 @@ object ControlSettings {
             fontTier = p.getInt(KEY_FONT_TIER, A11yLogic.FONT_DEFAULT_TIER).coerceIn(0, 2)
             hapticTier = p.getInt(KEY_HAPTIC_TIER, A11yLogic.HAPTIC_DEFAULT_TIER).coerceIn(0, 2)
             reduceFlash = p.getBoolean(KEY_REDUCE_FLASH, false)
+            skinAura = p.getBoolean(KEY_SKIN_AURA, true)
         } catch (e: Exception) { /* 读失败就用默认值，设置系统不许带崩游戏 */ }
         loaded = true
     }
@@ -148,6 +153,12 @@ object ControlSettings {
     fun setHudOpacity(ctx: Context, v: Float) {
         hudOpacity = v.coerceIn(HUD_OPACITY_MIN, HUD_OPACITY_MAX)
         try { prefs(ctx).edit().putFloat(KEY_HUD_OPACITY, hudOpacity).apply() } catch (e: Exception) { }
+    }
+
+    /** v4.73：皮肤光环开关（GameView 现读，切换即时生效）。 */
+    fun setSkinAura(ctx: Context, on: Boolean) {
+        skinAura = on
+        try { prefs(ctx).edit().putBoolean(KEY_SKIN_AURA, on).apply() } catch (e: Exception) { }
     }
 
     /** v3.20：减震开关（GameView 震幅乘 0.35）。 */

@@ -827,7 +827,7 @@ class GameView(context: Context, private val game: Game) : View(context) {
         // v4.72：皮肤主色脚下光环（纯渲染、低透明度椭圆环，不遮判定物；原色不画）
         val skinNow = game.skinSelByChar.getOrElse(ch) { 0 }
         val accent = Game.skinAccentOf(ch, skinNow)
-        if (accent != 0) {
+        if (accent != 0 && ControlSettings.skinAura) { // v4.73：光环开关（设置，默认开）
             p.color = accent; p.alpha = 70; p.style = Paint.Style.STROKE
             p.strokeWidth = tile * 0.055f
             ovalRect.set(cx - tile * 0.58f, groundY + tile * 0.30f, cx + tile * 0.58f, groundY + tile * 0.56f)

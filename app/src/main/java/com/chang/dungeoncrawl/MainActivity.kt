@@ -234,6 +234,7 @@ class MainActivity : Activity() {
     private var storyDone: (() -> Unit)? = null
     private var endingShown = false
     private var eventDialog: Dialog? = null
+    private var gachaTenArmedAt = 0L // v4.73：扭蛋十连二次确认待确认时刻（5 秒窗，面板重开清零）
     private var lastDialogKey = ""
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastHudSignature = Long.MIN_VALUE  // v4.34 整型哈希签名
@@ -4099,12 +4100,15 @@ class MainActivity : Activity() {
                         .putInt("skin_sel_$ch", next)
                         .apply()
                     // v4.72：收集里程碑纯展示（不发残响/不进成就表，成就 id 已冻结）
-                    val charFull = Integer.bitCount(skinUnlockedMask(ch) and 0b111) >= Game.SKIN_PER_CHAR
+                    val charFull = Integer.bitCount(skinUnlockedMask(ch) and ((1 shl Game.SKIN_PER_CHAR) - 1)) >= Game.SKIN_PER_CHAR // v4.73：掩码按 SKIN_PER_CHAR 现算，不写死 0b111
                     val allFull = skinCollectedTotal() >= Game.CHAR_NAMES.size * Game.SKIN_PER_CHAR
-                    Toast.makeText(this, when {
-                        allFull -> "🎨 万色归一！21 套皮肤全收集（纯展示，无数值加成）"
-                        charFull -> "🎨 ${Game.CHAR_NAMES[ch]}皮肤已集齐【${Game.SKIN_NAMES[ch][next - 1]}】"
-                        else -> "已解锁并穿上【${Game.SKIN_NAMES[ch][next - 1]}】"
+                    // v4.73：Toast 合并——解锁/花费/收集进度/里程碑一条说完，不连弹
+                    val gotNow = skinCollectedTotal()
+                    val allNow = Game.CHAR_NAMES.size * Game.SKIN_PER_CHAR
+                    Toast.makeText(this, "已解锁并穿上【${Game.SKIN_NAMES[ch][next - 1]}】（-$cost 残响，收集 $gotNow/$allNow）" + when {
+                        allFull -> "\n🎨 万色归一！$allNow 套皮肤全收集（纯展示，无数值加成）"
+                        charFull -> "\n🎨 ${Game.CHAR_NAMES[ch]}皮肤已集齐 ◆"
+                        else -> ""
                     }, Toast.LENGTH_LONG).show()
                 } else {
                     prefs.edit().putInt("skin_sel_$ch", next).apply()
@@ -5120,6 +5124,14 @@ class MainActivity : Activity() {
         }
         feelBtnRef[0] = feelBtn
         panel.addView(feelBtn)
+        // v4.73：皮肤光环开关（纯渲染，关掉脚下主色椭圆环，染色本体保留）
+        val auraBtnRef = arrayOfNulls<Button>(1)
+        val auraBtn = dialogJellyButton(if (ControlSettings.skinAura) "皮肤光环：开" else "皮肤光环：关") {
+            ControlSettings.setSkinAura(this, !ControlSettings.skinAura)
+            auraBtnRef[0]?.text = if (ControlSettings.skinAura) "皮肤光环：开" else "皮肤光环：关"
+        }
+        auraBtnRef[0] = auraBtn
+        panel.addView(auraBtn)
         // v4.12：性能档位（自动=帧率监测升降档；手动三档只压表现层上限，见 Perf）
         val perfBtnRef = arrayOfNulls<Button>(1)
         fun perfLabel() = "性能档位：${Perf.MODE_NAMES[ControlSettings.perfMode]}" +
@@ -7044,6 +7056,7 @@ class MainActivity : Activity() {
     }
 
     private fun showMerchantDialog() {
+        gachaTenArmedAt = 0L // v4.73：每次打开商人面板十连确认态清零，防跨面板误触
         // v1.7.5：AlertDialog → 游戏内面板（标题/金币行/商品区/离开键同面板），购买回调不变
         val panel = dialogPanel()
         panel.addView(dialogTitle("🧙 神秘商人"))
@@ -7142,16 +7155,36 @@ class MainActivity : Activity() {
             refresh()
             })
             // v4.72：扭蛋十连（不打折 10×单价，金币不足抽到哪算哪，汇总播报）
+            // v4.73：十连二次确认——首点只进入待确认态（按钮变文案明示实扣，5 秒内
+            // 再点才真抽），防连点单抽误触十连大额扣金；金币不足一抽直接报不够。
+            val tenArmed = gachaTenArmedAt > 0L &&
+                System.currentTimeMillis() - gachaTenArmedAt < 5000L
             content.addView(shopButton(
-            "🎰 扭蛋十连 — ${game.gachaPrice() * 10} 金币（不打折，保底照常累计）\n" +
-            "逐抽同单抽概率/保底/品质封顶；装备散落脚下" +
-            if (game.gold < game.gachaPrice() * 10)
-                "（当前金币可抽 ${game.gold / game.gachaPrice()} 次）" else "",
+            if (tenArmed)
+                "⚠️ 再点一次确认十连 — 实扣 ${minOf(10, game.gold / game.gachaPrice()) * game.gachaPrice()} 金币（5 秒内有效）"
+            else
+                "🎰 扭蛋十连 — ${game.gachaPrice() * 10} 金币（不打折，保底照常累计）\n" +
+                "逐抽同单抽概率/保底/品质封顶；装备散落脚下" +
+                if (game.gold < game.gachaPrice() * 10)
+                    "（当前金币可抽 ${game.gold / game.gachaPrice()} 次）" else "",
             dimmed = game.gold < game.gachaPrice()
             ) {
-            val msg = game.pullGachaTimes(10)
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            refresh()
+            // v4.73 国际版审查 P1 修复：确认态只按点击时状态重算，不信任渲染期
+            // tenArmed 捕获值（旧回调/未重建按钮时防首点态误扣）；超时自动重新待确认。
+            val armedNow = gachaTenArmedAt > 0L &&
+                System.currentTimeMillis() - gachaTenArmedAt < 5000L
+            if (game.gold < game.gachaPrice()) {
+                gachaTenArmedAt = 0L
+                Toast.makeText(this, "金币不够（扭蛋需要 ${game.gachaPrice()}/抽）。", Toast.LENGTH_SHORT).show()
+            } else if (!armedNow) {
+                gachaTenArmedAt = System.currentTimeMillis()
+                refresh()
+            } else {
+                gachaTenArmedAt = 0L
+                val msg = game.pullGachaTimes(10)
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                refresh()
+            }
             })
             // v4.70：雇佣兵（未雇佣显示本层职业报价；已雇佣切换治疗/解雇）
             if (game.mercAlive()) {
